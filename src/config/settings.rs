@@ -467,6 +467,23 @@ fn default_log_to_file() -> bool {
     false
 }
 
+// llama.cpp 1.1.0 新增参数默认值
+fn default_moe_cache_mib() -> f64 {
+    0.0
+}
+
+fn default_moe_cache_cpu_share() -> f64 {
+    0.0
+}
+
+fn default_spec_draft_n_ubatch() -> usize {
+    0
+}
+
+fn default_spec_draft_sampling() -> String {
+    "greedy".to_string()
+}
+
 fn default_dark_mode() -> bool {
     true
 }
@@ -1150,6 +1167,15 @@ pub struct Preset {
     pub enable_spec_draft_type_k: bool,
     #[serde(default)]
     pub enable_spec_draft_type_v: bool,
+    // llama.cpp 1.1.0 新增
+    #[serde(default)]
+    pub enable_spec_draft_n_ubatch: bool,
+    #[serde(default = "default_spec_draft_n_ubatch")]
+    pub spec_draft_n_ubatch: usize, // --spec-draft-n-ubatch
+    #[serde(default)]
+    pub enable_spec_draft_sampling: bool,
+    #[serde(default = "default_spec_draft_sampling")]
+    pub spec_draft_sampling: String, // --spec-draft-sampling {greedy,probabilistic}
     // ngram 各类型独立参数（size-n / size-m / min-hits）
     #[serde(default = "default_spec_ngram_size_n")]
     pub spec_ngram_simple_size_n: usize, // --spec-ngram-simple-size-n
@@ -1184,6 +1210,20 @@ pub struct Preset {
     // K/V 缓存类型启用开关（勾选时同时拼接 --cache-type-k 与 --cache-type-v）
     #[serde(default)]
     pub enable_cache_type_kv: bool,
+    // llama.cpp 1.1.0 新增：MoE 专家缓存
+    #[serde(default)]
+    pub enable_moe_cache_mib: bool,
+    #[serde(default = "default_moe_cache_mib")]
+    pub moe_cache_mib: f64, // --moe-cache-mib
+    #[serde(default)]
+    pub enable_moe_cache_cpu_share: bool,
+    #[serde(default = "default_moe_cache_cpu_share")]
+    pub moe_cache_cpu_share: f64, // --moe-cache-cpu-share
+    // llama.cpp 1.1.0 新增：结构化日志与多分片 GGUF
+    #[serde(default)]
+    pub log_jsonl: bool, // --log-jsonl
+    #[serde(default)]
+    pub shard: String, // --shard FNAME,... (空不拼接)
     pub kv_unified: bool, // --kv-unified
     #[serde(default)]
     pub swa_full: bool, // --swa-full
@@ -1519,6 +1559,10 @@ impl Default for Preset {
             enable_spec_draft_p_split: false,
             enable_spec_draft_type_k: false,
             enable_spec_draft_type_v: false,
+            enable_spec_draft_n_ubatch: false,
+            spec_draft_n_ubatch: default_spec_draft_n_ubatch(),
+            enable_spec_draft_sampling: false,
+            spec_draft_sampling: default_spec_draft_sampling(),
             spec_ngram_simple_size_n: default_spec_ngram_size_n(),
             spec_ngram_simple_size_m: default_spec_ngram_size_m(),
             spec_ngram_simple_min_hits: default_spec_ngram_min_hits(),
@@ -1535,6 +1579,12 @@ impl Default for Preset {
             cache_type_k: "q8_0".to_string(),
             cache_type_v: "q8_0".to_string(),
             enable_cache_type_kv: false,
+            enable_moe_cache_mib: false,
+            moe_cache_mib: default_moe_cache_mib(),
+            enable_moe_cache_cpu_share: false,
+            moe_cache_cpu_share: default_moe_cache_cpu_share(),
+            log_jsonl: false,
+            shard: String::new(),
             kv_unified: false,
             swa_full: false,
             kv_cache_ratio: default_kv_cache_ratio(),
@@ -1769,6 +1819,10 @@ impl Preset {
             enable_spec_draft_p_split: settings.enable_spec_draft_p_split,
             enable_spec_draft_type_k: settings.enable_spec_draft_type_k,
             enable_spec_draft_type_v: settings.enable_spec_draft_type_v,
+            enable_spec_draft_n_ubatch: settings.enable_spec_draft_n_ubatch,
+            spec_draft_n_ubatch: settings.spec_draft_n_ubatch,
+            enable_spec_draft_sampling: settings.enable_spec_draft_sampling,
+            spec_draft_sampling: settings.spec_draft_sampling.clone(),
             spec_ngram_simple_size_n: settings.spec_ngram_simple_size_n,
             spec_ngram_simple_size_m: settings.spec_ngram_simple_size_m,
             spec_ngram_simple_min_hits: settings.spec_ngram_simple_min_hits,
@@ -1785,6 +1839,12 @@ impl Preset {
             cache_type_k: settings.cache_type_k.clone(),
             cache_type_v: settings.cache_type_v.clone(),
             enable_cache_type_kv: settings.enable_cache_type_kv,
+            enable_moe_cache_mib: settings.enable_moe_cache_mib,
+            moe_cache_mib: settings.moe_cache_mib,
+            enable_moe_cache_cpu_share: settings.enable_moe_cache_cpu_share,
+            moe_cache_cpu_share: settings.moe_cache_cpu_share,
+            log_jsonl: settings.log_jsonl,
+            shard: settings.shard.clone(),
             kv_unified: settings.kv_unified,
             swa_full: settings.swa_full,
             kv_cache_ratio: settings.kv_cache_ratio,
@@ -2021,6 +2081,10 @@ impl Preset {
         settings.enable_spec_draft_p_split = self.enable_spec_draft_p_split;
         settings.enable_spec_draft_type_k = self.enable_spec_draft_type_k;
         settings.enable_spec_draft_type_v = self.enable_spec_draft_type_v;
+        settings.enable_spec_draft_n_ubatch = self.enable_spec_draft_n_ubatch;
+        settings.spec_draft_n_ubatch = self.spec_draft_n_ubatch;
+        settings.enable_spec_draft_sampling = self.enable_spec_draft_sampling;
+        settings.spec_draft_sampling = self.spec_draft_sampling;
         settings.spec_ngram_simple_size_n = self.spec_ngram_simple_size_n;
         settings.spec_ngram_simple_size_m = self.spec_ngram_simple_size_m;
         settings.spec_ngram_simple_min_hits = self.spec_ngram_simple_min_hits;
@@ -2037,6 +2101,12 @@ impl Preset {
         settings.cache_type_k = self.cache_type_k;
         settings.cache_type_v = self.cache_type_v;
         settings.enable_cache_type_kv = self.enable_cache_type_kv;
+        settings.enable_moe_cache_mib = self.enable_moe_cache_mib;
+        settings.moe_cache_mib = self.moe_cache_mib;
+        settings.enable_moe_cache_cpu_share = self.enable_moe_cache_cpu_share;
+        settings.moe_cache_cpu_share = self.moe_cache_cpu_share;
+        settings.log_jsonl = self.log_jsonl;
+        settings.shard = self.shard;
         settings.kv_unified = self.kv_unified;
         settings.swa_full = self.swa_full;
         settings.kv_cache_ratio = self.kv_cache_ratio;
@@ -2510,6 +2580,15 @@ pub struct AppSettings {
     pub enable_spec_draft_type_k: bool,
     #[serde(default)]
     pub enable_spec_draft_type_v: bool,
+    // llama.cpp 1.1.0 新增
+    #[serde(default)]
+    pub enable_spec_draft_n_ubatch: bool,
+    #[serde(default = "default_spec_draft_n_ubatch")]
+    pub spec_draft_n_ubatch: usize,
+    #[serde(default)]
+    pub enable_spec_draft_sampling: bool,
+    #[serde(default = "default_spec_draft_sampling")]
+    pub spec_draft_sampling: String,
     // ngram 各类型独立参数（size-n / size-m / min-hits）
     #[serde(default = "default_spec_ngram_size_n")]
     pub spec_ngram_simple_size_n: usize,
@@ -2544,6 +2623,20 @@ pub struct AppSettings {
     // K/V 缓存类型启用开关（勾选时同时拼接 --cache-type-k 与 --cache-type-v，未勾选都不拼接）
     #[serde(default)]
     pub enable_cache_type_kv: bool,
+    // llama.cpp 1.1.0 新增：MoE 专家缓存
+    #[serde(default)]
+    pub enable_moe_cache_mib: bool,
+    #[serde(default = "default_moe_cache_mib")]
+    pub moe_cache_mib: f64,
+    #[serde(default)]
+    pub enable_moe_cache_cpu_share: bool,
+    #[serde(default = "default_moe_cache_cpu_share")]
+    pub moe_cache_cpu_share: f64,
+    // llama.cpp 1.1.0 新增：结构化日志与多分片 GGUF
+    #[serde(default)]
+    pub log_jsonl: bool,
+    #[serde(default)]
+    pub shard: String,
     pub kv_unified: bool, // --kv-unified
     #[serde(default)]
     pub swa_full: bool, // --swa-full
@@ -3099,6 +3192,10 @@ impl Default for AppSettings {
             enable_spec_draft_p_split: false,
             enable_spec_draft_type_k: false,
             enable_spec_draft_type_v: false,
+            enable_spec_draft_n_ubatch: false,
+            spec_draft_n_ubatch: default_spec_draft_n_ubatch(),
+            enable_spec_draft_sampling: false,
+            spec_draft_sampling: default_spec_draft_sampling(),
             spec_ngram_simple_size_n: default_spec_ngram_size_n(),
             spec_ngram_simple_size_m: default_spec_ngram_size_m(),
             spec_ngram_simple_min_hits: default_spec_ngram_min_hits(),
@@ -3115,6 +3212,12 @@ impl Default for AppSettings {
             cache_type_k: "q8_0".to_string(),
             cache_type_v: "q8_0".to_string(),
             enable_cache_type_kv: false,
+            enable_moe_cache_mib: false,
+            moe_cache_mib: default_moe_cache_mib(),
+            enable_moe_cache_cpu_share: false,
+            moe_cache_cpu_share: default_moe_cache_cpu_share(),
+            log_jsonl: false,
+            shard: String::new(),
             kv_unified: false,
             swa_full: false,
             kv_cache_ratio: default_kv_cache_ratio(),

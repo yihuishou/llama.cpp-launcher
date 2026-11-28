@@ -593,6 +593,14 @@ impl ServerManager {
                 args.push("--spec-draft-type-v".to_string());
                 args.push(settings.spec_draft_type_v.clone());
             }
+            if settings.enable_spec_draft_n_ubatch && settings.spec_draft_n_ubatch > 0 {
+                args.push("--spec-draft-n-ubatch".to_string());
+                args.push(settings.spec_draft_n_ubatch.to_string());
+            }
+            if settings.enable_spec_draft_sampling && !settings.spec_draft_sampling.is_empty() {
+                args.push("--spec-draft-sampling".to_string());
+                args.push(settings.spec_draft_sampling.clone());
+            }
         }
 
         // ngram 各类型独立参数：每个选中的类型输出自己的 size-n / size-m / min-hits
@@ -667,6 +675,22 @@ impl ServerManager {
         }
         if settings.swa_full {
             args.push("--swa-full".to_string());
+        }
+        // llama.cpp 1.1.0 新增
+        if settings.enable_moe_cache_mib && settings.moe_cache_mib > 0.0 {
+            args.push("--moe-cache-mib".to_string());
+            args.push(format!("{}", settings.moe_cache_mib));
+        }
+        if settings.enable_moe_cache_cpu_share {
+            args.push("--moe-cache-cpu-share".to_string());
+            args.push(format!("{}", settings.moe_cache_cpu_share));
+        }
+        if settings.log_jsonl {
+            args.push("--log-jsonl".to_string());
+        }
+        if !settings.shard.is_empty() {
+            args.push("--shard".to_string());
+            args.push(settings.shard.clone());
         }
 
         // 上下文检查点
@@ -1360,6 +1384,14 @@ impl ServerManager {
                 cmd.arg("--spec-draft-type-v")
                     .arg(&settings.spec_draft_type_v);
             }
+            if settings.enable_spec_draft_n_ubatch && settings.spec_draft_n_ubatch > 0 {
+                cmd.arg("--spec-draft-n-ubatch")
+                    .arg(settings.spec_draft_n_ubatch.to_string());
+            }
+            if settings.enable_spec_draft_sampling && !settings.spec_draft_sampling.is_empty() {
+                cmd.arg("--spec-draft-sampling")
+                    .arg(&settings.spec_draft_sampling);
+            }
         }
 
         // 4) --spec-ngram-{type}-*: 各类型独立参数，每个选中的类型输出自己的 size-n / size-m / min-hits
@@ -1441,6 +1473,21 @@ impl ServerManager {
         }
         if settings.swa_full {
             cmd.arg("--swa-full");
+        }
+        // llama.cpp 1.1.0 新增
+        if settings.enable_moe_cache_mib && settings.moe_cache_mib > 0.0 {
+            cmd.arg("--moe-cache-mib")
+                .arg(format!("{}", settings.moe_cache_mib));
+        }
+        if settings.enable_moe_cache_cpu_share {
+            cmd.arg("--moe-cache-cpu-share")
+                .arg(format!("{}", settings.moe_cache_cpu_share));
+        }
+        if settings.log_jsonl {
+            cmd.arg("--log-jsonl");
+        }
+        if !settings.shard.is_empty() {
+            cmd.arg("--shard").arg(&settings.shard);
         }
 
         // 上下文检查点
@@ -2595,5 +2642,92 @@ mod adv_params_tests {
             "start() 未把 --kv-dtype 下发给真实进程，实际：\n{}",
             cmd
         );
+    }
+
+    /// v0.7/1.1 新增参数：enable 开关门控 + 值拼接
+    #[test]
+    fn test_v07_v11_new_params_in_launch_command() {
+        let mgr = ServerManager::new();
+        let mut s = AppSettings::default();
+        s.model_path = std::path::PathBuf::from("dummy.gguf");
+        s.rpc_port = s.port + 1;
+
+        // 默认关闭/空值：全部不拼
+        let cmd = mgr.build_launch_command(&s);
+        let tokens: Vec<&str> = cmd.split_whitespace().collect();
+        for p in [
+            "--spec-draft-n-ubatch",
+            "--spec-draft-sampling",
+            "--moe-cache-mib",
+            "--moe-cache-cpu-share",
+            "--log-jsonl",
+            "--shard",
+        ] {
+            assert!(
+                !tokens.contains(&p),
+                "默认值不应包含参数 {}，实际命令：\n{}",
+                p,
+                cmd
+            );
+        }
+
+        // 全部启用
+        s.enable_spec_draft_n_ubatch = true;
+        s.spec_draft_n_ubatch = 16;
+        s.enable_spec_draft_sampling = true;
+        s.spec_draft_sampling = "probabilistic".to_string();
+        s.enable_moe_cache_mib = true;
+        s.moe_cache_mib = 4096.0;
+        s.enable_moe_cache_cpu_share = true;
+        s.moe_cache_cpu_share = 0.25;
+        s.log_jsonl = true;
+        s.shard = "model-00002-of-00003.gguf".to_string();
+        // 需在 draft 块内才拼 spec 参数：设置 draft 类型
+        s.spec_type = "draft-dflash2".to_string();
+
+        let cmd = mgr.build_launch_command(&s);
+        assert!(cmd.contains("--spec-draft-n-ubatch 16"), "实际：\n{}", cmd);
+        assert!(
+            cmd.contains("--spec-draft-sampling probabilistic"),
+            "实际：\n{}",
+            cmd
+        );
+        assert!(cmd.contains("--moe-cache-mib 4096"), "实际：\n{}", cmd);
+        assert!(
+            cmd.contains("--moe-cache-cpu-share 0.25"),
+            "实际：\n{}",
+            cmd
+        );
+        assert!(cmd.contains("--log-jsonl"), "实际：\n{}", cmd);
+        assert!(
+            cmd.contains("--shard model-00002-of-00003.gguf"),
+            "实际：\n{}",
+            cmd
+        );
+
+        // enable 关闭：值非 0 也不拼
+        s.enable_spec_draft_n_ubatch = false;
+        s.enable_spec_draft_sampling = false;
+        s.enable_moe_cache_mib = false;
+        s.enable_moe_cache_cpu_share = false;
+        s.log_jsonl = false;
+        s.shard = String::new();
+        let cmd = mgr.build_launch_command(&s);
+        let tokens: Vec<&str> = cmd.split_whitespace().collect();
+        for p in [
+            "--spec-draft-n-ubatch",
+            "--spec-draft-sampling",
+            "--moe-cache-mib",
+            "--moe-cache-cpu-share",
+            "--log-jsonl",
+            "--shard",
+        ] {
+            assert!(
+                !tokens.contains(&p),
+                "开关关闭/空值时不应包含参数 {}，实际命令：\n{}",
+                p,
+                cmd
+            );
+        }
     }
 }

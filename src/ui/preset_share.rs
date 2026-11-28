@@ -162,7 +162,14 @@ pub struct ParamsExport {
     pub enable_spec_draft_p_split: bool,
     pub enable_spec_draft_type_k: bool,
     pub enable_spec_draft_type_v: bool,
-
+    #[serde(default)]
+    pub enable_spec_draft_n_ubatch: bool,
+    #[serde(default = "default_spec_draft_n_ubatch")]
+    pub spec_draft_n_ubatch: usize,
+    #[serde(default)]
+    pub enable_spec_draft_sampling: bool,
+    #[serde(default = "default_spec_draft_sampling")]
+    pub spec_draft_sampling: String,
     #[serde(default = "default_true")]
     pub enable_kv_offload: bool,
     #[serde(default)]
@@ -179,6 +186,18 @@ pub struct ParamsExport {
     pub kv_mmap: bool,
     pub kv_unified: bool,
     pub swa_full: bool,
+    #[serde(default)]
+    pub enable_moe_cache_mib: bool,
+    #[serde(default = "default_moe_cache_mib")]
+    pub moe_cache_mib: f64,
+    #[serde(default)]
+    pub enable_moe_cache_cpu_share: bool,
+    #[serde(default = "default_moe_cache_cpu_share")]
+    pub moe_cache_cpu_share: f64,
+    #[serde(default)]
+    pub log_jsonl: bool,
+    #[serde(default)]
+    pub shard: String,
 
     // KVMem（llama-kvmem-server）
     #[serde(default = "default_true")]
@@ -332,6 +351,10 @@ impl ParamsExport {
             enable_spec_draft_p_split: s.enable_spec_draft_p_split,
             enable_spec_draft_type_k: s.enable_spec_draft_type_k,
             enable_spec_draft_type_v: s.enable_spec_draft_type_v,
+            enable_spec_draft_n_ubatch: s.enable_spec_draft_n_ubatch,
+            spec_draft_n_ubatch: s.spec_draft_n_ubatch,
+            enable_spec_draft_sampling: s.enable_spec_draft_sampling,
+            spec_draft_sampling: s.spec_draft_sampling.clone(),
             enable_kv_offload: s.enable_kv_offload,
             enable_kv_unified: s.enable_kv_unified,
             kv_offload: s.kv_offload,
@@ -342,6 +365,12 @@ impl ParamsExport {
             kv_mmap: true,
             kv_unified: s.kv_unified,
             swa_full: s.swa_full,
+            enable_moe_cache_mib: s.enable_moe_cache_mib,
+            moe_cache_mib: s.moe_cache_mib,
+            enable_moe_cache_cpu_share: s.enable_moe_cache_cpu_share,
+            moe_cache_cpu_share: s.moe_cache_cpu_share,
+            log_jsonl: s.log_jsonl,
+            shard: s.shard.clone(),
             kvmem_enabled: s.kvmem_enabled,
             kvmem_trace: s.kvmem_trace,
             kvmem_budget: s.kvmem_budget,
@@ -437,6 +466,10 @@ impl ParamsExport {
         s.enable_spec_draft_p_split = self.enable_spec_draft_p_split;
         s.enable_spec_draft_type_k = self.enable_spec_draft_type_k;
         s.enable_spec_draft_type_v = self.enable_spec_draft_type_v;
+        s.enable_spec_draft_n_ubatch = self.enable_spec_draft_n_ubatch;
+        s.spec_draft_n_ubatch = self.spec_draft_n_ubatch;
+        s.enable_spec_draft_sampling = self.enable_spec_draft_sampling;
+        s.spec_draft_sampling = self.spec_draft_sampling;
         s.enable_kv_offload = self.enable_kv_offload;
         s.enable_kv_unified = self.enable_kv_unified;
         s.kv_offload = self.kv_offload;
@@ -445,6 +478,12 @@ impl ParamsExport {
         s.enable_cache_type_kv = self.enable_cache_type_kv;
         s.kv_unified = self.kv_unified;
         s.swa_full = self.swa_full;
+        s.enable_moe_cache_mib = self.enable_moe_cache_mib;
+        s.moe_cache_mib = self.moe_cache_mib;
+        s.enable_moe_cache_cpu_share = self.enable_moe_cache_cpu_share;
+        s.moe_cache_cpu_share = self.moe_cache_cpu_share;
+        s.log_jsonl = self.log_jsonl;
+        s.shard = self.shard;
         s.kvmem_enabled = self.kvmem_enabled;
         s.kvmem_trace = self.kvmem_trace;
         s.kvmem_budget = self.kvmem_budget;
@@ -542,6 +581,10 @@ impl ParamsExport {
             enable_spec_draft_p_split: p.enable_spec_draft_p_split,
             enable_spec_draft_type_k: p.enable_spec_draft_type_k,
             enable_spec_draft_type_v: p.enable_spec_draft_type_v,
+            enable_spec_draft_n_ubatch: p.enable_spec_draft_n_ubatch,
+            spec_draft_n_ubatch: p.spec_draft_n_ubatch,
+            enable_spec_draft_sampling: p.enable_spec_draft_sampling,
+            spec_draft_sampling: p.spec_draft_sampling.clone(),
             enable_kv_offload: p.enable_kv_offload,
             enable_kv_unified: p.enable_kv_unified,
             kv_offload: p.kv_offload,
@@ -552,6 +595,12 @@ impl ParamsExport {
             kv_mmap: true,
             kv_unified: p.kv_unified,
             swa_full: p.swa_full,
+            enable_moe_cache_mib: p.enable_moe_cache_mib,
+            moe_cache_mib: p.moe_cache_mib,
+            enable_moe_cache_cpu_share: p.enable_moe_cache_cpu_share,
+            moe_cache_cpu_share: p.moe_cache_cpu_share,
+            log_jsonl: p.log_jsonl,
+            shard: p.shard.clone(),
             kvmem_enabled: p.kvmem_enabled,
             kvmem_trace: p.kvmem_trace,
             kvmem_budget: p.kvmem_budget,
@@ -650,6 +699,10 @@ impl ParamsExport {
         p.enable_spec_draft_p_split = self.enable_spec_draft_p_split;
         p.enable_spec_draft_type_k = self.enable_spec_draft_type_k;
         p.enable_spec_draft_type_v = self.enable_spec_draft_type_v;
+        p.enable_spec_draft_n_ubatch = self.enable_spec_draft_n_ubatch;
+        p.spec_draft_n_ubatch = self.spec_draft_n_ubatch;
+        p.enable_spec_draft_sampling = self.enable_spec_draft_sampling;
+        p.spec_draft_sampling = self.spec_draft_sampling;
         p.enable_kv_offload = self.enable_kv_offload;
         p.enable_kv_unified = self.enable_kv_unified;
         p.kv_offload = self.kv_offload;
@@ -658,6 +711,12 @@ impl ParamsExport {
         p.enable_cache_type_kv = self.enable_cache_type_kv;
         p.kv_unified = self.kv_unified;
         p.swa_full = self.swa_full;
+        p.enable_moe_cache_mib = self.enable_moe_cache_mib;
+        p.moe_cache_mib = self.moe_cache_mib;
+        p.enable_moe_cache_cpu_share = self.enable_moe_cache_cpu_share;
+        p.moe_cache_cpu_share = self.moe_cache_cpu_share;
+        p.log_jsonl = self.log_jsonl;
+        p.shard = self.shard;
         p.kvmem_enabled = self.kvmem_enabled;
         p.kvmem_trace = self.kvmem_trace;
         p.kvmem_budget = self.kvmem_budget;
@@ -826,6 +885,22 @@ pub struct ShareDecl {
 
 fn default_true() -> bool {
     true
+}
+
+fn default_spec_draft_n_ubatch() -> usize {
+    0
+}
+
+fn default_spec_draft_sampling() -> String {
+    "greedy".to_string()
+}
+
+fn default_moe_cache_mib() -> f64 {
+    0.0
+}
+
+fn default_moe_cache_cpu_share() -> f64 {
+    0.0
 }
 
 /// 单个 MCP 工具声明

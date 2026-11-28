@@ -1227,8 +1227,8 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                         helper::help_button_inline(ui, i18n::t(i18n::Key::HelpCacheTypeK, lang));
                     });
                     let k_types = [
-                        "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
-                        "turbo2", "turbo3", "turbo4",
+                        "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl",
+                        "q5_0", "q5_1", "turbo2", "turbo3", "turbo4",
                     ];
 
                     ui.horizontal_wrapped(|ui| {
@@ -1248,8 +1248,8 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                         helper::help_button_inline(ui, i18n::t(i18n::Key::HelpCacheTypeV, lang));
                     });
                     let v_types = [
-                        "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0", "q5_1",
-                        "turbo2", "turbo3", "turbo4",
+                        "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl",
+                        "q5_0", "q5_1", "turbo2", "turbo3", "turbo4",
                     ];
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing.x = 6.0;
@@ -1286,6 +1286,45 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
             ui.label(i18n::t(i18n::Key::CheckboxSwaFull, lang));
             helper::help_button_inline(ui, i18n::t(i18n::Key::HelpSwaFull, lang));
         });
+        // MoE 专家缓存（--moe-cache-mib / --moe-cache-cpu-share）
+        ui.horizontal(|ui| {
+            widgets::toggle(ui, &mut settings.enable_moe_cache_mib, "", accent);
+            ui.label(i18n::t(i18n::Key::EnableMoeCacheMib, lang));
+            helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMoeCacheMib, lang));
+        });
+        if settings.enable_moe_cache_mib {
+            ui.indent("moe_cache_mib_opt", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(i18n::t(i18n::Key::LabelMoeCacheMib, lang));
+                    ui.add(
+                        egui::DragValue::new(&mut settings.moe_cache_mib)
+                            .range(0.0..=65536.0)
+                            .speed(1),
+                    );
+                    ui.small(i18n::default_hint("0", lang));
+                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMoeCacheMib, lang));
+                });
+            });
+        }
+        ui.horizontal(|ui| {
+            widgets::toggle(ui, &mut settings.enable_moe_cache_cpu_share, "", accent);
+            ui.label(i18n::t(i18n::Key::EnableMoeCacheCpuShare, lang));
+            helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMoeCacheCpuShare, lang));
+        });
+        if settings.enable_moe_cache_cpu_share {
+            ui.indent("moe_cache_cpu_share_opt", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(i18n::t(i18n::Key::LabelMoeCacheCpuShare, lang));
+                    ui.add(
+                        egui::DragValue::new(&mut settings.moe_cache_cpu_share)
+                            .range(0.0..=1.0)
+                            .speed(0.01),
+                    );
+                    ui.small(i18n::default_hint("0.0", lang));
+                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMoeCacheCpuShare, lang));
+                });
+            });
+        }
         // 上下文检查点
         ui.horizontal(|ui| {
             widgets::toggle(ui, &mut settings.enable_ctx_checkpoints, "", accent);
@@ -1598,6 +1637,14 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                     i18n::t(i18n::Key::SpecTypeDraftDspark, lang),
                 ),
                 (
+                    "draft-dflash2",
+                    i18n::t(i18n::Key::SpecTypeDraftDflash2, lang),
+                ),
+                (
+                    "draft-lilicorr",
+                    i18n::t(i18n::Key::SpecTypeDraftLilicorr, lang),
+                ),
+                (
                     "ngram-simple",
                     i18n::t(i18n::Key::SpecTypeNgramSimple, lang),
                 ),
@@ -1727,6 +1774,42 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                         });
                     });
                 }
+                ui.horizontal(|ui| {
+                    widgets::toggle(ui, &mut settings.enable_spec_draft_n_ubatch, "", accent);
+                    ui.label(i18n::t(i18n::Key::EnableSpecDraftNUbatch, lang));
+                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpSpecDraftNUbatch, lang));
+                });
+                if settings.enable_spec_draft_n_ubatch {
+                    ui.indent("spec_draft_n_ubatch_opt", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(i18n::t(i18n::Key::SpecDraftNUbatchLabel, lang));
+                            ui.add(
+                                egui::DragValue::new(&mut settings.spec_draft_n_ubatch)
+                                    .range(0..=64)
+                                    .speed(1),
+                            );
+                            ui.small(i18n::default_hint("0", lang));
+                        });
+                    });
+                }
+                ui.horizontal(|ui| {
+                    widgets::toggle(ui, &mut settings.enable_spec_draft_sampling, "", accent);
+                    ui.label(i18n::t(i18n::Key::EnableSpecDraftSampling, lang));
+                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpSpecDraftSampling, lang));
+                });
+                if settings.enable_spec_draft_sampling {
+                    ui.indent("spec_draft_sampling_opt", |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(i18n::t(i18n::Key::SpecDraftSamplingLabel, lang));
+                            for value in ["greedy", "probabilistic"] {
+                                let selected = settings.spec_draft_sampling == value;
+                                if ui.selectable_label(selected, value).clicked() {
+                                    settings.spec_draft_sampling = value.to_string();
+                                }
+                            }
+                        });
+                    });
+                }
                 // 与 KV 卡片同理：KVMem 合并为 --spec-kv-dtype
                 if settings.llama_cpp_type_effective().is_kvmem() {
                     ui.horizontal(|ui| {
@@ -1755,8 +1838,8 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                     if settings.enable_spec_draft_type_k {
                         ui.indent("spec_draft_type_k_opt", |ui| {
                             let spec_k_types = [
-                                "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0",
-                                "q5_1",
+                                "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1",
+                                "iq4_nl", "q5_0", "q5_1",
                             ];
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -1781,8 +1864,8 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                     if settings.enable_spec_draft_type_v {
                         ui.indent("spec_draft_type_v_opt", |ui| {
                             let spec_v_types = [
-                                "f32", "f16", "bf16", "q8_0", "q4_0", "q4_1", "iq4_nl", "q5_0",
-                                "q5_1",
+                                "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1",
+                                "iq4_nl", "q5_0", "q5_1",
                             ];
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -2810,6 +2893,18 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                 ui.label(i18n::t(i18n::Key::AdvMetrics, lang));
                 helper::help_button_inline(ui, i18n::t(i18n::Key::AdvMetricsHint, lang));
             });
+            // --log-jsonl：JSON Lines 结构化日志
+            ui.horizontal(|ui| {
+                widgets::toggle(ui, &mut settings.metrics_enabled, "", accent);
+                ui.label(i18n::t(i18n::Key::AdvMetrics, lang));
+                helper::help_button_inline(ui, i18n::t(i18n::Key::AdvMetricsHint, lang));
+            });
+            // --log-jsonl：JSON Lines 结构化日志
+            ui.horizontal(|ui| {
+                widgets::toggle(ui, &mut settings.log_jsonl, "", accent);
+                ui.label(i18n::t(i18n::Key::AdvLogJsonl, lang));
+                helper::help_button_inline(ui, i18n::t(i18n::Key::AdvLogJsonlHint, lang));
+            });
         },
     );
 
@@ -2823,6 +2918,12 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                 widgets::toggle(ui, &mut settings.check_tensors, "", accent);
                 ui.label(i18n::t(i18n::Key::AdvCheckTensors, lang));
                 helper::help_button_inline(ui, i18n::t(i18n::Key::AdvCheckTensorsHint, lang));
+            });
+            // --shard：额外 GGUF 分片（逗号分隔）
+            ui.horizontal(|ui| {
+                ui.label(i18n::t(i18n::Key::LabelShard, lang));
+                ui.add(winui::FluentTextEdit::new(&mut settings.shard));
+                helper::help_button_inline(ui, i18n::t(i18n::Key::HelpShard, lang));
             });
             ui.horizontal(|ui| {
                 widgets::toggle(ui, &mut settings.enable_warmup, "", accent);
