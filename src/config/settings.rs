@@ -2858,6 +2858,9 @@ pub struct AppSettings {
     #[serde(default)]
     pub auto_start: bool,
 
+    #[serde(default)]
+    pub realtime_save: bool, // 实时保存配置：开启后设置变更即时落盘（默认关闭）
+
     // 静默启动（开机自启时最小化到任务栏）
     #[serde(default)]
     pub silent_start: bool,
@@ -3307,6 +3310,7 @@ impl Default for AppSettings {
             auto_scroll_logs: default_auto_scroll_logs(),
             max_log_lines: default_max_log_lines(),
             auto_start: false,
+            realtime_save: false,
             silent_start: false,
             log_to_file: default_log_to_file(),
             dark_mode: true,

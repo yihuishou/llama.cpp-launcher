@@ -128,6 +128,19 @@ pub fn ui(
                 }
             }
 
+            ui.add_space(4.0);
+            let mut rt = settings.realtime_save;
+            if widgets::toggle(
+                ui,
+                &mut rt,
+                i18n::t(i18n::Key::SettingsRealtimeSave, lang),
+                accent,
+            ) {
+                settings.realtime_save = rt;
+                // 开关状态本身也立即落盘（关闭实时保存后若崩溃，不至于下次又变回开启）
+                let _ = settings_manager.save(settings);
+            }
+
             ui.add_space(6.0);
             ui.horizontal_wrapped(|ui| {
                 if ui

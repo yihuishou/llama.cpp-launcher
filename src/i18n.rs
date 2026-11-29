@@ -65,6 +65,7 @@ pub enum Key {
     LabelLanguage,
     SettingsTitle,
     SettingsLauncher,
+    SettingsRealtimeSave,
     SettingsAbout,
 
     // 系统服务面板
@@ -1148,6 +1149,8 @@ impl Key {
             (Key::SettingsTitle, &Language::En) => "Settings",
             (Key::SettingsLauncher, &Language::Zh) => "启动器",
             (Key::SettingsLauncher, &Language::En) => "Launcher",
+            (Key::SettingsRealtimeSave, &Language::Zh) => "实时保存配置",
+            (Key::SettingsRealtimeSave, &Language::En) => "Real-time Save",
             (Key::SettingsAbout, &Language::Zh) => "关于",
             (Key::SettingsAbout, &Language::En) => "About",
 

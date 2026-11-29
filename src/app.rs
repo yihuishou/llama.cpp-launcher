@@ -69,6 +69,8 @@ pub struct LlamaLauncherApp {
     /// 字体族已可用于排版。set_fonts 的改动要到下一个帧边界才生效，
     /// 故比 icon_fonts_loaded 再晚一帧，否则首次排版会因字体族未绑定而 panic
     icon_fonts_ready: bool,
+    /// 实时保存用：上次成功落盘的设置序列化快照，仅在 realtime_save 开启时比较
+    last_saved_snapshot: String,
 }
 
 impl LlamaLauncherApp {
@@ -161,6 +163,9 @@ impl LlamaLauncherApp {
 
         let build_log = BuildLog::default();
 
+        // 实时保存快照：在自启动预设应用之后取，作为"已落盘"的基线
+        let last_saved_snapshot = serde_json::to_string(&settings).unwrap_or_default();
+
         Self {
             settings,
             settings_manager,
@@ -191,6 +196,7 @@ impl LlamaLauncherApp {
             winui_installed: false,
             icon_fonts_loaded: false,
             icon_fonts_ready: false,
+            last_saved_snapshot,
         }
     }
 
@@ -910,6 +916,17 @@ impl eframe::App for LlamaLauncherApp {
                 self.settings.env_check_checked_at =
                     Some(chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string());
                 let _ = self.settings_manager.save(&self.settings);
+            }
+        }
+
+        // 实时保存：开启时检测设置变更并即时落盘，防止崩溃丢失参数
+        if self.settings.realtime_save {
+            let current = serde_json::to_string(&self.settings).unwrap_or_default();
+            if current != self.last_saved_snapshot {
+                match self.settings_manager.save(&self.settings) {
+                    Ok(()) => self.last_saved_snapshot = current,
+                    Err(e) => log::error!("实时保存配置失败: {}", e),
+                }
             }
         }
 
