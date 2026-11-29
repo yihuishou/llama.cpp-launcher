@@ -774,6 +774,11 @@ impl eframe::App for LlamaLauncherApp {
             // 32px 与新版设计稿中卡片左右的留白一致。
             .frame(egui::Frame::default().fill(content_fill))
             .show(ui, |ui| {
+                if matches!(self.nav, NavSection::Params) {
+                    egui::Frame::default()
+                        .inner_margin(egui::Margin::symmetric(32_i8, 0_i8))
+                        .show(ui, |ui| params_panel::render_search_bar(ui, &self.lang));
+                }
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     egui::Frame::default()
                         .inner_margin(egui::Margin::symmetric(32_i8, 0_i8))
