@@ -22,9 +22,12 @@ fn with_search<R>(ui: &egui::Ui, f: impl FnOnce(&mut ParamSearch) -> R) -> R {
 
 pub fn render_search_bar(ui: &mut egui::Ui, lang: &i18n::Language) {
     let mut query = with_search(ui, |s| s.query.clone());
+    let prev_text_edit_width = ui.spacing().text_edit_width;
+    ui.spacing_mut().text_edit_width = ui.available_width();
     let resp = ui.add(
         winui::FluentTextEdit::new(&mut query).hint_text(i18n::t(i18n::Key::ParamSearchHint, lang)),
     );
+    ui.spacing_mut().text_edit_width = prev_text_edit_width;
     if resp.changed() {
         with_search(ui, |s| {
             s.query = query;
