@@ -1,11 +1,11 @@
 [package]
 name = "llama_cpp_launcher"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 
 [dependencies]
-eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts"] }
-egui = "0.35"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.38"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rfd = "0.17"
@@ -18,10 +18,7 @@ dirs = "7.0"
 gguf-rs = "0.1.8"
 poll-promise = "0.3"
 
-# WinUI 3 Fluent 主题/字体/控件/外壳，替代原 egui-thematic 与手写 CJK 字体注册
-fluent-egui = "0.1.1"
-iconflow = { version = "2.1.0", features = ["pack-fluentui"] }
-image = "0.25"
+image = { version = "0.25", default-features = false, features = ["ico", "png"] }
 arboard = "3"
 
 # llama.cpp 下载/解压相关（ureq: 同步下载 release 资产; zip/tar/flate2: 解压资产）
@@ -33,16 +30,20 @@ regex = "1"
 
 [target.'cfg(windows)'.dependencies]
 shortcuts-rs = "1.1.1"
-# 复用 eframe 已引入的版本（0.6.2 / 0.61.2），仅追加 DWM 所需 feature
 raw-window-handle = "0.6.2"
-windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Dwm", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Dwm", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_SystemInformation"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-# Linux 需要 x11 后端支持 winit/eframe
-eframe = { version = "0.35", default-features = false, features = ["glow", "default_fonts", "x11"] }
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11"] }
 
 [dev-dependencies]
 tempfile = "3"
 
 [build-dependencies]
 winres = "0.1.12"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+opt-level = 3

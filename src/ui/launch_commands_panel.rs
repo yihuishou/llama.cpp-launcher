@@ -1,8 +1,8 @@
 use crate::engine::rpc::RpcManager;
 use crate::engine::server::ServerManager;
 use crate::i18n;
+use crate::theme::Palette;
 use crate::ui::widgets;
-use fluent_egui::winui;
 
 /// 启动命令后处理：exe 路径之后，每 6 个逻辑参数以 " /" 换行，末行不补 "/"。
 /// 逻辑参数 = 以 "--" 开头的 flag 及其后续值 token 整体（如 `--model a.gguf` 算 1 个参数）；
@@ -44,60 +44,102 @@ fn wrap_launch_command(cmd: &str) -> String {
     out
 }
 
-pub fn ui(
+fn render_command_block(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    label: &str,
+    cmd: Option<&String>,
+    lang: &i18n::Language,
+    pal: &Palette,
+) {
+    widgets::figma_field_header(ui, label, None, pal);
+    ui.add_space(6.0);
+    if let Some(raw) = cmd {
+        let wrapped = wrap_launch_command(raw);
+        egui::Frame::NONE
+            .fill(pal.bg_input)
+            .corner_radius(egui::CornerRadius::same(11))
+            .stroke(egui::Stroke::new(1.0, pal.border_input))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(&wrapped)
+                            .monospace()
+                            .size(12.5)
+                            .color(pal.text_soft),
+                    )
+                    .wrap()
+                    .selectable(true),
+                );
+            });
+        ui.add_space(8.0);
+        if widgets::figma_auto_pill(
+            ui,
+            ui.id().with(id_salt),
+            i18n::t(i18n::Key::BtnCopyToClipboard, lang),
+            false,
+            true,
+            pal,
+        )
+        .clicked()
+        {
+            ui.ctx().copy_text(wrapped);
+        }
+    } else {
+        egui::Frame::NONE
+            .fill(pal.bg_input)
+            .corner_radius(egui::CornerRadius::same(11))
+            .stroke(egui::Stroke::new(1.0, pal.border_input))
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(
+                    egui::RichText::new(i18n::t(i18n::Key::HintNoCommand, lang))
+                        .size(13.0)
+                        .color(pal.text_muted),
+                );
+            });
+    }
+}
+
+pub fn render(
     ui: &mut egui::Ui,
     server: &ServerManager,
     rpc: &RpcManager,
     lang: &i18n::Language,
-    accent: egui::Color32,
-) {
-    widgets::card(
+    pal: &Palette,
+    card_w: f32,
+) -> Vec<f32> {
+    let mut tops = Vec::new();
+    let (r_card, _) = widgets::figma_card(
         ui,
         i18n::t(i18n::Key::SectionLaunchCommands, lang),
-        accent,
+        pal,
+        card_w,
         |ui| {
-            ui.label(i18n::t(i18n::Key::LabelServerCommand, lang));
-            if let Some(ref cmd) = server.launch_command() {
-                let wrapped = wrap_launch_command(cmd);
-                ui.monospace(&wrapped);
-                if ui
-                    .add(winui::FluentButton::new(i18n::t(
-                        i18n::Key::BtnCopyToClipboard,
-                        lang,
-                    )))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(wrapped.clone());
-                }
-            } else {
-                ui.colored_label(
-                    ui.visuals().weak_text_color(),
-                    i18n::t(i18n::Key::HintNoCommand, lang),
-                );
-            }
-            ui.separator();
-
-            ui.label(i18n::t(i18n::Key::LabelRpcCommand, lang));
-            if let Some(ref cmd) = rpc.launch_command() {
-                let wrapped = wrap_launch_command(cmd);
-                ui.monospace(&wrapped);
-                if ui
-                    .add(winui::FluentButton::new(i18n::t(
-                        i18n::Key::BtnCopyToClipboard,
-                        lang,
-                    )))
-                    .clicked()
-                {
-                    ui.ctx().copy_text(wrapped.clone());
-                }
-            } else {
-                ui.colored_label(
-                    ui.visuals().weak_text_color(),
-                    i18n::t(i18n::Key::HintNoCommand, lang),
-                );
-            }
+            render_command_block(
+                ui,
+                "cmd_copy_server",
+                i18n::t(i18n::Key::LabelServerCommand, lang),
+                server.launch_command().as_ref(),
+                lang,
+                pal,
+            );
+            ui.add_space(16.0);
+            render_command_block(
+                ui,
+                "cmd_copy_rpc",
+                i18n::t(i18n::Key::LabelRpcCommand, lang),
+                rpc.launch_command().as_ref(),
+                lang,
+                pal,
+            );
         },
     );
+    tops.push(r_card.min.y);
+    tops
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 pub mod build_panel;
 pub mod helper;
 pub mod launch_commands_panel;
+pub mod launch_screen;
 pub mod log_panel;
 pub mod mcp_panel;
 pub mod model_panel;
@@ -8,6 +9,9 @@ pub mod params_panel;
 pub mod preset_share;
 pub mod presets_panel;
 pub mod rpc_panel;
+pub mod search_index;
 pub mod server_panel;
 pub mod settings_panel;
+pub mod shell_state;
 pub mod widgets;
+pub mod workbench;

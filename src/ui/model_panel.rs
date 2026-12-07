@@ -1,18 +1,72 @@
 use crate::config::settings::AppSettings;
 use crate::gguf_tools::{self, Operation as ToolOperation, ToolHandle, ToolState};
 use crate::i18n;
+use crate::theme::Palette;
 use crate::ui::widgets;
-use fluent_egui::winui;
 use poll_promise::Promise;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+type ScanCacheMap = HashMap<(PathBuf, u8), (Instant, Vec<PathBuf>)>;
 
 // 跨帧持有的异步加载任务（Promise 不实现 Clone/Sync，无法存入 egui 临时数据）
 thread_local! {
     static DETAIL_PROMISE: RefCell<Option<Promise<Result<ModelDetails, String>>>> = const { RefCell::new(None) };
     /// 分割 / 合并后台任务（ToolHandle 含子进程，同样无法存入 egui 临时数据）
     static TOOL_HANDLE: RefCell<Option<ToolHandle>> = const { RefCell::new(None) };
+    /// 模型目录递归扫描缓存（2 秒 TTL，避免高频滚动或动画帧重复遍历磁盘）
+    static SCAN_CACHE: RefCell<ScanCacheMap> = RefCell::new(HashMap::new());
+    /// 文件大小缓存（5 秒 TTL，避免每帧 stat 磁盘）
+    static SIZE_CACHE: RefCell<HashMap<PathBuf, (Instant, u64)>> = RefCell::new(HashMap::new());
+}
+
+fn file_size_cached(path: &Path) -> u64 {
+    let now = Instant::now();
+    if let Some(sz) = SIZE_CACHE.with(|cell| {
+        cell.borrow()
+            .get(path)
+            .filter(|(ts, _)| now.duration_since(*ts) < Duration::from_secs(5))
+            .map(|(_, s)| *s)
+    }) {
+        return sz;
+    }
+    let sz = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    SIZE_CACHE.with(|cell| {
+        cell.borrow_mut().insert(path.to_path_buf(), (now, sz));
+    });
+    sz
+}
+
+fn mode_key(mode: FileMode) -> u8 {
+    match mode {
+        FileMode::Main => 0,
+        FileMode::Mmproj => 1,
+        FileMode::Dflash => 2,
+    }
+}
+
+fn collect_model_files_cached(dir: &Path, mode: FileMode) -> Vec<PathBuf> {
+    let key = (dir.to_path_buf(), mode_key(mode));
+    let now = Instant::now();
+    if let Some(cached) = SCAN_CACHE.with(|cell| {
+        let map = cell.borrow();
+        map.get(&key)
+            .filter(|(ts, _)| now.duration_since(*ts) < Duration::from_secs(2))
+            .map(|(_, list)| list.clone())
+    }) {
+        return cached;
+    }
+    let fresh = collect_model_files(dir, mode);
+    SCAN_CACHE.with(|cell| {
+        cell.borrow_mut().insert(key, (now, fresh.clone()));
+    });
+    fresh
+}
+
+pub fn invalidate_scan_cache() {
+    SCAN_CACHE.with(|cell| cell.borrow_mut().clear());
 }
 
 /// 自动检测模型文件夹
@@ -559,16 +613,228 @@ fn format_file_size(bytes: u64) -> String {
     }
 }
 
-/// 详情弹窗中的一行：标签 + 加粗值（明亮主题下值使用纯黑色）
-fn detail_row(ui: &mut egui::Ui, label: &str, value: &str) {
+fn mix_color(base: egui::Color32, overlay: egui::Color32, k: f32) -> egui::Color32 {
+    let t = k.clamp(0.0, 1.0);
+    let blend = |a: u8, b: u8| -> u8 {
+        ((a as f32) * (1.0 - t) + (b as f32) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    egui::Color32::from_rgb(
+        blend(base.r(), overlay.r()),
+        blend(base.g(), overlay.g()),
+        blend(base.b(), overlay.b()),
+    )
+}
+
+fn lighten_accent(color: egui::Color32, amount: f32) -> egui::Color32 {
+    mix_color(color, egui::Color32::WHITE, amount)
+}
+
+fn darken_for_light(color: egui::Color32) -> egui::Color32 {
+    mix_color(color, egui::Color32::from_rgb(0x1C, 0x1C, 0x1E), 0.45)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_model_card(
+    ui: &mut egui::Ui,
+    id_salt: egui::Id,
+    file_path: &Path,
+    filename: &str,
+    total_bytes: u64,
+    shard_badge: Option<String>,
+    selected: bool,
+    show_split_or_merge: Option<(&str, &str)>,
+    details_short: &str,
+    lang: &i18n::Language,
+    pal: &Palette,
+    card_w: f32,
+    on_select: &mut impl FnMut(std::path::PathBuf),
+    on_show_details: &mut impl FnMut(std::path::PathBuf),
+    on_tool_action: &mut impl FnMut(),
+) {
+    let border = if selected {
+        egui::Stroke::new(1.2, pal.accent)
+    } else {
+        egui::Stroke::new(1.0, pal.border_input)
+    };
+    let inner_w = (card_w - 28.0).max(240.0);
+
+    egui::Frame::NONE
+        .fill(pal.bg_input)
+        .corner_radius(egui::CornerRadius::same(12))
+        .stroke(border)
+        .inner_margin(egui::Margin::symmetric(14, 11))
+        .show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+
+                // Row 1: Radio + Filename  ...  Size + Info + Split/Merge
+                ui.allocate_ui_with_layout(
+                    egui::vec2(inner_w, 24.0),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if let Some((action_lbl, action_tip)) = show_split_or_merge {
+                            if mini_action_pill(
+                                ui,
+                                id_salt.with("act"),
+                                action_lbl,
+                                action_tip,
+                                pal,
+                            ) {
+                                on_tool_action();
+                            }
+                        }
+                        if mini_action_pill(
+                            ui,
+                            id_salt.with("info"),
+                            details_short,
+                            i18n::t(i18n::Key::BtnShowDetails, lang),
+                            pal,
+                        ) {
+                            on_show_details(file_path.to_path_buf());
+                        }
+                        if total_bytes > 0 {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(format_file_size(total_bytes))
+                                    .size(12.5)
+                                    .color(pal.text_muted),
+                            );
+                        }
+
+                        ui.with_layout(
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if figma_radio_circle(ui, selected, pal) {
+                                    on_select(file_path.to_path_buf());
+                                }
+                                let title_rt = egui::RichText::new(filename)
+                                    .size(13.5)
+                                    .color(if selected {
+                                        pal.text_primary
+                                    } else {
+                                        pal.text_soft
+                                    });
+                                let title_rt = if selected { title_rt.strong() } else { title_rt };
+                                let lbl = ui.add(
+                                    egui::Label::new(title_rt)
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                );
+                                if lbl.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                if lbl.clicked() {
+                                    on_select(file_path.to_path_buf());
+                                }
+                            },
+                        );
+                    },
+                );
+
+                // Row 2: 9-Color Parsed Tags + Optional Shard Badge
+                let mut tags = parse_tags(filename);
+                if let Some(badge) = shard_badge {
+                    tags.push((badge, egui::Color32::from_rgb(0, 195, 195)));
+                }
+                if !tags.is_empty() {
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+                        for (text, color) in &tags {
+                            let tag_fill = mix_color(
+                                pal.bg_card,
+                                *color,
+                                if pal.dark { 0.18 } else { 0.14 },
+                            );
+                            let tag_stroke = mix_color(
+                                pal.bg_card,
+                                *color,
+                                if pal.dark { 0.65 } else { 0.58 },
+                            );
+                            let tag_text = if pal.dark {
+                                lighten_accent(*color, 0.35)
+                            } else {
+                                darken_for_light(*color)
+                            };
+                            egui::Frame::NONE
+                                .fill(tag_fill)
+                                .stroke(egui::Stroke::new(1.0, tag_stroke))
+                                .corner_radius(egui::CornerRadius::same(6))
+                                .inner_margin(egui::Margin::symmetric(8, 2))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new(text)
+                                            .size(11.5)
+                                            .color(tag_text),
+                                    );
+                                });
+                        }
+                    });
+                }
+            });
+        });
+}
+
+fn figma_radio_circle(ui: &mut egui::Ui, selected: bool, pal: &Palette) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(16.0, 16.0), egui::Sense::click());
+    let p = ui.painter();
+    let center = rect.center();
+    p.circle_filled(center, 7.5, pal.bg_input);
+    p.circle_stroke(
+        center,
+        7.5,
+        egui::Stroke::new(1.3, if selected { pal.accent } else { pal.border_input }),
+    );
+    if selected {
+        p.circle_filled(center, 4.0, pal.accent);
+    }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+fn mini_action_pill(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    label: &str,
+    tooltip: &str,
+    pal: &Palette,
+) -> bool {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        egui::FontId::proportional(11.5),
+        pal.text_soft,
+    );
+    let w = (galley.size().x + 14.0).max(34.0);
+    let resp = widgets::figma_pill_button(
+        ui,
+        id,
+        label,
+        egui::vec2(w, 22.0),
+        pal.bg_input,
+        pal.text_soft,
+        Some(egui::Stroke::new(1.0, pal.border_input)),
+        6,
+    );
+    resp.on_hover_text(tooltip).clicked()
+}
+
+/// 详情弹窗中的一行：标签 + 加粗值
+fn detail_row(ui: &mut egui::Ui, label: &str, value: &str, pal: &Palette) {
     ui.horizontal(|ui| {
-        ui.label(egui::RichText::new(label).color(ui.visuals().weak_text_color()));
-        let mut text = egui::RichText::new(value).strong();
-        // 明亮主题下显式使用纯黑色，让具体值更醒目
-        if !ui.visuals().dark_mode {
-            text = text.color(egui::Color32::BLACK);
-        }
-        ui.label(text);
+        ui.label(egui::RichText::new(label).size(13.0).color(pal.text_muted));
+        ui.label(
+            egui::RichText::new(value)
+                .size(13.0)
+                .strong()
+                .color(pal.text_primary),
+        );
     });
 }
 
@@ -582,13 +848,13 @@ fn render_file_list(
     on_tool: &mut impl FnMut(ToolRequest),
     lang: &i18n::Language,
     mode: FileMode,
-    accent: egui::Color32,
+    pal: &Palette,
 ) {
-    let mut entries = collect_model_files(dir, mode);
+    let mut entries = collect_model_files_cached(dir, mode);
     entries.sort_by(|a, b| a.to_string_lossy().cmp(&b.to_string_lossy()));
 
     // ── 分片合并逻辑 ──
-    // 将分片文件按 base 名分组（model.gguf.part1of3 → model.gguf.part1of3）
+    // 将分片文件按 base 名分组（model-00001-of-00003.gguf → model）
     let mut shard_groups: HashMap<String, Vec<PathBuf>> = HashMap::new();
     let mut normal_entries: Vec<PathBuf> = Vec::new();
 
@@ -606,246 +872,182 @@ fn render_file_list(
     }
 
     if shard_groups.is_empty() && normal_entries.is_empty() {
-        ui.colored_label(
-            egui::Color32::GRAY,
-            match mode {
+        ui.label(
+            egui::RichText::new(match mode {
                 FileMode::Main => i18n::t(i18n::Key::NoGgufFiles, lang),
                 FileMode::Mmproj => i18n::t(i18n::Key::NoMmprojFiles, lang),
                 FileMode::Dflash => i18n::t(i18n::Key::NoDflashFiles, lang),
-            },
+            })
+            .size(13.0)
+            .color(pal.text_muted),
         );
         return;
     }
 
-    let scroll_id = match mode {
-        FileMode::Main => "model_scroll_main",
-        FileMode::Mmproj => "model_scroll_mmproj",
-        FileMode::Dflash => "model_scroll_dflash",
-    };
-    egui::ScrollArea::horizontal()
-        .id_salt(scroll_id)
-        .show(ui, |ui| {
-            const GROUP_GAP: f32 = 16.0;
-            const HEADER_GAP: f32 = 6.0;
-            const ITEM_GAP: f32 = 8.0;
-            ui.spacing_mut().item_spacing.y = 0.0;
-            let mut last_parent_dir: Option<PathBuf> = None;
-            let mut first_item = true;
-            let mut pending_space = 0.0_f32;
+    let is_zh = matches!(lang, i18n::Language::Zh);
+    let details_short = if is_zh { "详情" } else { "Info" };
+    let merge_short = if is_zh { "合并" } else { "Merge" };
+    let split_short = if is_zh { "分割" } else { "Split" };
+    let accent = pal.accent;
+    let card_w = ui.available_width();
 
-            // 渲染分片合并条目（按 base_name 排序，确保顺序稳定）
-            let mut sorted_shard_groups: Vec<_> = shard_groups.into_iter().collect();
-            sorted_shard_groups.sort_by_key(|(base_name, _)| base_name.clone());
-            for (base_name, shards) in sorted_shard_groups {
-                let total_count = shards.len();
-                let first_shard = shards.first().cloned().unwrap_or_default();
-                // 从文件名中提取总分片数（如 my-model-00001-of-00003.gguf → 3）
-                let total_shards = regex::Regex::new(r"-\d{5}-of-(\d{5})\.gguf$")
-                    .ok()
-                    .and_then(|re| {
-                        let fname = first_shard
-                            .file_name()
+    const GROUP_GAP: f32 = 14.0;
+    const HEADER_GAP: f32 = 8.0;
+    const ITEM_GAP: f32 = 10.0;
+    let mut last_parent_dir: Option<PathBuf> = None;
+    let mut first_item = true;
+    let mut pending_space = 0.0_f32;
+
+    let draw_group_header = |ui: &mut egui::Ui,
+                             pdir: Option<&PathBuf>,
+                             last_parent_dir: &mut Option<PathBuf>,
+                             first_item: bool,
+                             pending_space: &mut f32| {
+        if let Some(pdir) = pdir {
+            if last_parent_dir.as_ref() != Some(pdir) {
+                *last_parent_dir = Some(pdir.clone());
+                if !first_item && *pending_space > 0.0 {
+                    ui.add_space(GROUP_GAP);
+                }
+                let header_color = if pal.dark {
+                    lighten_accent(accent, 0.25)
+                } else {
+                    accent
+                };
+                ui.label(
+                    egui::RichText::new(
+                        pdir.file_name()
                             .map(|n| n.to_string_lossy().to_string())
-                            .unwrap_or_default();
-                        re.captures(&fname)
-                            .and_then(|caps| caps.get(1)?.as_str().parse::<usize>().ok())
-                    })
-                    .unwrap_or(total_count);
-
-                // 文件夹分组处理
-                let parent_dir = Path::new(&base_name)
-                    .parent()
-                    .filter(|p| *p != dir)
-                    .map(ToOwned::to_owned);
-                let parent_changed = parent_dir.as_ref() != last_parent_dir.as_ref();
-                if let Some(ref pdir) = parent_dir {
-                    if parent_changed {
-                        last_parent_dir = Some(pdir.clone());
-                        if !first_item && pending_space > 0.0 {
-                            ui.add_space(GROUP_GAP);
-                        }
-                        let header_color = crate::theme::lighten_accent(accent, 0.25);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(
-                                    pdir.file_name()
-                                        .map(|n| n.to_string_lossy().to_string())
-                                        .unwrap_or_default(),
-                                )
-                                .color(header_color),
-                            );
-                        });
-                        pending_space = HEADER_GAP;
-                    }
-                } else {
-                    last_parent_dir = None;
-                }
-
-                // 合并条目显示
-                if pending_space > 0.0 {
-                    ui.add_space(pending_space);
-                }
-                ui.horizontal(|ui| {
-                    // 单选按钮
-                    if ui
-                        .add(egui::RadioButton::new(selected_path == shards[0], ""))
-                        .clicked()
-                    {
-                        on_select(shards[0].clone());
-                    }
-                    // 先计算显示名称（去掉 -NNNNN-of-NNNNN.gguf 后缀）
-                    let relative = first_shard
-                        .strip_prefix(dir)
-                        .unwrap_or(&first_shard)
-                        .to_string_lossy();
-                    let display_name = regex::Regex::new(r"-\d{5}-of-\d{5}\.gguf$")
-                        .ok()
-                        .and_then(|re| re.replace(&relative, "").into_owned().into())
-                        .unwrap_or_else(|| relative.to_string());
-                    // 标签（基于清理后的文件名生成）
-                    let tags = parse_tags(&display_name);
-                    for (text, color) in &tags {
-                        ui.add(
-                            egui::Button::new(
-                                egui::RichText::new(text).color(widgets::contrast_text(*color)),
-                            )
-                            .fill(*color)
-                            .corner_radius(4.0),
-                        );
-                    }
-                    ui.separator();
-                    ui.label(
-                        egui::RichText::new(display_name).color(ui.visuals().weak_text_color()),
-                    );
-                    // 显示分片数量和总大小
-                    ui.label(
-                        egui::RichText::new(format!("({}/{})", total_count, total_shards))
-                            .color(egui::Color32::from_rgb(180, 180, 180)),
-                    );
-                    // 详情按钮（点击第一个分片）
-                    if ui
-                        .add(
-                            egui::Button::new(egui::RichText::new("📋").size(12.0))
-                                .fill(egui::Color32::TRANSPARENT)
-                                .corner_radius(4.0),
-                        )
-                        .clicked()
-                    {
-                        on_show_details(shards[0].clone());
-                    }
-                    // 合并按钮（仅模型文件页）：第一个分片 + 分片总数
-                    if mode == FileMode::Main
-                        && ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("🔗").size(12.0))
-                                    .fill(egui::Color32::TRANSPARENT)
-                                    .corner_radius(4.0),
-                            )
-                            .on_hover_text(i18n::t(i18n::Key::BtnMergeModel, lang))
-                            .clicked()
-                    {
-                        on_tool(ToolRequest::Merge {
-                            first_shard: shards[0].clone(),
-                            shard_count: total_count,
-                        });
-                    }
-                });
-                first_item = false;
-                pending_space = ITEM_GAP;
+                            .unwrap_or_default(),
+                    )
+                    .size(13.0)
+                    .strong()
+                    .color(header_color),
+                );
+                *pending_space = HEADER_GAP;
             }
+        } else {
+            *last_parent_dir = None;
+        }
+    };
 
-            // 渲染普通文件
-            for entry in normal_entries {
-                let file_path = entry.clone();
-                let filename = file_path
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_default();
-                let selected = selected_path == file_path;
+    // 渲染分片合并条目（按 base_name 排序，确保顺序稳定）
+    let mut sorted_shard_groups: Vec<_> = shard_groups.into_iter().collect();
+    sorted_shard_groups.sort_by_key(|(base_name, _)| base_name.clone());
+    let total_shards_re = regex::Regex::new(r"-\d{5}-of-(\d{5})\.gguf$").ok();
+    for (row_idx, (_base_name, shards)) in sorted_shard_groups.into_iter().enumerate() {
+        let total_count = shards.len();
+        let first_shard = shards.first().cloned().unwrap_or_default();
+        let shard_fname = first_shard
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let total_shards = total_shards_re
+            .as_ref()
+            .and_then(|re| {
+                re.captures(&shard_fname)
+                    .and_then(|caps| caps.get(1)?.as_str().parse::<usize>().ok())
+            })
+            .unwrap_or(total_count);
 
-                let parent_dir = file_path
-                    .parent()
-                    .filter(|p| *p != dir)
-                    .map(ToOwned::to_owned);
-                let parent_changed = parent_dir.as_ref() != last_parent_dir.as_ref();
-                if let Some(ref pdir) = parent_dir {
-                    if parent_changed {
-                        last_parent_dir = Some(pdir.clone());
-                        if !first_item && pending_space > 0.0 {
-                            ui.add_space(GROUP_GAP);
-                        }
-                        let header_color = crate::theme::lighten_accent(accent, 0.25);
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(
-                                    pdir.file_name()
-                                        .map(|n| n.to_string_lossy().to_string())
-                                        .unwrap_or_default(),
-                                )
-                                .color(header_color),
-                            );
-                        });
-                        pending_space = HEADER_GAP;
-                    }
-                } else {
-                    last_parent_dir = None;
-                }
+        let parent_dir = first_shard
+            .parent()
+            .filter(|p| *p != dir)
+            .map(ToOwned::to_owned);
+        draw_group_header(
+            ui,
+            parent_dir.as_ref(),
+            &mut last_parent_dir,
+            first_item,
+            &mut pending_space,
+        );
 
-                if pending_space > 0.0 {
-                    ui.add_space(pending_space);
-                }
-                ui.horizontal(|ui| {
-                    if ui.add(egui::RadioButton::new(selected, "")).clicked() {
-                        on_select(file_path.clone());
-                    }
-                    let tags = parse_tags(&filename);
-                    for (text, color) in &tags {
-                        ui.add(
-                            egui::Button::new(
-                                egui::RichText::new(text).color(widgets::contrast_text(*color)),
-                            )
-                            .fill(*color)
-                            .corner_radius(4.0),
-                        );
-                    }
-                    ui.separator();
-                    let relative = file_path
-                        .strip_prefix(dir)
-                        .unwrap_or(&file_path)
-                        .to_string_lossy();
-                    ui.label(
-                        egui::RichText::new(relative.as_ref())
-                            .color(ui.visuals().weak_text_color()),
-                    );
-                    if ui
-                        .add(
-                            egui::Button::new(egui::RichText::new("📋").size(12.0))
-                                .fill(egui::Color32::TRANSPARENT)
-                                .corner_radius(4.0),
-                        )
-                        .on_hover_text(i18n::t(i18n::Key::BtnShowDetails, lang))
-                        .clicked()
-                    {
-                        on_show_details(file_path.clone());
-                    }
-                    // 分割按钮（仅模型文件页）
-                    if mode == FileMode::Main
-                        && ui
-                            .add(
-                                egui::Button::new(egui::RichText::new("✂").size(12.0))
-                                    .fill(egui::Color32::TRANSPARENT)
-                                    .corner_radius(4.0),
-                            )
-                            .on_hover_text(i18n::t(i18n::Key::BtnSplitModel, lang))
-                            .clicked()
-                    {
-                        on_tool(ToolRequest::Split(file_path.clone()));
-                    }
+        if pending_space > 0.0 {
+            ui.add_space(pending_space);
+        }
+        let total_bytes: u64 = shards.iter().map(|p| file_size_cached(p)).sum();
+        let badge = if is_zh {
+            format!("分片 {total_count}/{total_shards}")
+        } else {
+            format!("Shard {total_count}/{total_shards}")
+        };
+        let selected = selected_path == shards[0];
+        let merge_opt = (mode == FileMode::Main)
+            .then(|| (merge_short, i18n::t(i18n::Key::BtnMergeModel, lang)));
+        draw_model_card(
+            ui,
+            ui.id().with(("shard_card", mode_key(mode), row_idx)),
+            &first_shard,
+            &shard_fname,
+            total_bytes,
+            Some(badge),
+            selected,
+            merge_opt,
+            details_short,
+            lang,
+            pal,
+            card_w,
+            on_select,
+            on_show_details,
+            &mut || {
+                on_tool(ToolRequest::Merge {
+                    first_shard: shards[0].clone(),
+                    shard_count: total_count,
                 });
-                first_item = false;
-                pending_space = ITEM_GAP;
-            }
-        });
+            },
+        );
+        first_item = false;
+        pending_space = ITEM_GAP;
+    }
+
+    // 渲染普通文件
+    for (row_idx, file_path) in normal_entries.into_iter().enumerate() {
+        let filename = file_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        let selected = selected_path == file_path;
+
+        let parent_dir = file_path
+            .parent()
+            .filter(|p| *p != dir)
+            .map(ToOwned::to_owned);
+        draw_group_header(
+            ui,
+            parent_dir.as_ref(),
+            &mut last_parent_dir,
+            first_item,
+            &mut pending_space,
+        );
+
+        if pending_space > 0.0 {
+            ui.add_space(pending_space);
+        }
+        let total_bytes = file_size_cached(&file_path);
+        let split_opt = (mode == FileMode::Main)
+            .then(|| (split_short, i18n::t(i18n::Key::BtnSplitModel, lang)));
+        draw_model_card(
+            ui,
+            ui.id().with(("file_card", mode_key(mode), row_idx)),
+            &file_path,
+            &filename,
+            total_bytes,
+            None,
+            selected,
+            split_opt,
+            details_short,
+            lang,
+            pal,
+            card_w,
+            on_select,
+            on_show_details,
+            &mut || {
+                on_tool(ToolRequest::Split(file_path.clone()));
+            },
+        );
+        first_item = false;
+        pending_space = ITEM_GAP;
+    }
 }
 
 fn open_tool_dialog(ui: &egui::Ui, request: ToolRequest, settings: &AppSettings) {
@@ -886,10 +1088,10 @@ fn open_tool_dialog(ui: &egui::Ui, request: ToolRequest, settings: &AppSettings)
 }
 
 /// 渲染分割 / 合并表单。valid 已包含工具存在、参数合法和目标不冲突三项校验。
-fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language) {
+fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language, pal: &Palette) {
     let snapshot = TOOL_HANDLE.with(|cell| cell.borrow().as_ref().map(ToolHandle::snapshot));
     if let Some(snapshot) = snapshot {
-        render_tool_status_dialog(ctx, &snapshot, lang);
+        render_tool_status_dialog(ctx, &snapshot, lang, pal);
         return;
     }
 
@@ -920,12 +1122,13 @@ fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language) {
 
     let state_cell = RefCell::new(state);
     let tool_for_footer = tool.clone();
-    let should_close = widgets::dialog(
+    let should_close = widgets::figma_dialog(
         ctx,
         "gguf_tool_dialog_window",
         title,
         460.0,
         ctx.content_rect().height() * 0.8,
+        pal,
         |ui, _avail_h| {
             let state = &mut *state_cell.borrow_mut();
             let file_name = state
@@ -933,7 +1136,7 @@ fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language) {
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
                 .unwrap_or_default();
-            detail_row(ui, i18n::t(i18n::Key::DetailsFileName, lang), &file_name);
+            detail_row(ui, i18n::t(i18n::Key::DetailsFileName, lang), &file_name, pal);
 
             match state.kind {
                 ToolKind::Split => {
@@ -946,28 +1149,41 @@ fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language) {
                             .unwrap_or(Path::new(""))
                             .display()
                             .to_string(),
+                        pal,
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::SplitMaxSizeLabel, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut state.split_size));
+                        ui.label(
+                            egui::RichText::new(i18n::t(i18n::Key::SplitMaxSizeLabel, lang))
+                                .size(13.0)
+                                .color(pal.text_soft),
+                        );
+                        widgets::figma_input_box(
+                            ui,
+                            ui.id().with("split_max_size_input"),
+                            &mut state.split_size,
+                            160.0,
+                            "20G",
+                            pal,
+                        );
                     });
                     ui.label(
                         egui::RichText::new(i18n::t(i18n::Key::SplitMaxSizeHint, lang))
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
+                            .size(12.0)
+                            .color(pal.text_muted),
                     );
                     if !gguf_tools::validate_split_size(&state.split_size) {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            i18n::t(i18n::Key::ToolInvalidSize, lang),
+                        ui.label(
+                            egui::RichText::new(i18n::t(i18n::Key::ToolInvalidSize, lang))
+                                .size(12.5)
+                                .color(pal.danger_red),
                         );
                     }
                     ui.add_space(6.0);
                     ui.label(
                         egui::RichText::new(i18n::t(i18n::Key::SplitOutputHint, lang))
-                            .small()
-                            .color(ui.visuals().weak_text_color()),
+                            .size(12.0)
+                            .color(pal.text_muted),
                     );
                 }
                 ToolKind::Merge => {
@@ -975,6 +1191,7 @@ fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language) {
                         ui,
                         i18n::t(i18n::Key::MergeShardCountLabel, lang),
                         &state.shard_count.to_string(),
+                        pal,
                     );
                     detail_row(
                         ui,
@@ -985,18 +1202,31 @@ fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language) {
                             .unwrap_or(Path::new(""))
                             .display()
                             .to_string(),
+                        pal,
                     );
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::MergeOutputNameLabel, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut state.merge_name));
+                        ui.label(
+                            egui::RichText::new(i18n::t(i18n::Key::MergeOutputNameLabel, lang))
+                                .size(13.0)
+                                .color(pal.text_soft),
+                        );
+                        widgets::figma_input_box(
+                            ui,
+                            ui.id().with("merge_output_name_input"),
+                            &mut state.merge_name,
+                            240.0,
+                            "",
+                            pal,
+                        );
                     });
                     if gguf_tools::validate_merge_file_name(&state.merge_name)
                         && output_path.exists()
                     {
-                        ui.colored_label(
-                            ui.visuals().error_fg_color,
-                            i18n::t(i18n::Key::ToolTargetExists, lang),
+                        ui.label(
+                            egui::RichText::new(i18n::t(i18n::Key::ToolTargetExists, lang))
+                                .size(12.5)
+                                .color(pal.danger_red),
                         );
                     }
                 }
@@ -1004,44 +1234,56 @@ fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language) {
 
             if tool.is_none() {
                 ui.add_space(8.0);
-                ui.colored_label(
-                    ui.visuals().error_fg_color,
-                    i18n::t(i18n::Key::ToolNotFound, lang),
+                ui.label(
+                    egui::RichText::new(i18n::t(i18n::Key::ToolNotFound, lang))
+                        .size(12.5)
+                        .color(pal.danger_red),
                 );
             }
         },
         |ui| {
             let mut close = false;
-            if ui
-                .add(winui::FluentButton::new(i18n::t(
-                    i18n::Key::BtnCancel,
-                    lang,
-                )))
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::figma_auto_pill(
+                    ui,
+                    ui.id().with("tool_dlg_start"),
+                    start_label.as_str(),
+                    true,
+                    valid,
+                    pal,
+                )
                 .clicked()
-            {
-                close = true;
-            }
-            if ui
-                .add_enabled(valid, winui::FluentButton::new(start_label.as_str()))
+                {
+                    let state = state_cell.borrow();
+                    let tool_path = tool_for_footer
+                        .clone()
+                        .expect("tool presence checked by valid");
+                    let handle = match state.kind {
+                        ToolKind::Split => ToolHandle::start_split(
+                            tool_path,
+                            state.input.clone(),
+                            state.split_size.trim().to_string(),
+                        ),
+                        ToolKind::Merge => {
+                            ToolHandle::start_merge(tool_path, state.input.clone(), output_path.clone())
+                        }
+                    };
+                    TOOL_HANDLE.with(|cell| *cell.borrow_mut() = Some(handle));
+                    close = true;
+                }
+                if widgets::figma_auto_pill(
+                    ui,
+                    ui.id().with("tool_dlg_cancel"),
+                    i18n::t(i18n::Key::BtnCancel, lang),
+                    false,
+                    true,
+                    pal,
+                )
                 .clicked()
-            {
-                let state = state_cell.borrow();
-                let tool_path = tool_for_footer
-                    .clone()
-                    .expect("tool presence checked by valid");
-                let handle = match state.kind {
-                    ToolKind::Split => ToolHandle::start_split(
-                        tool_path,
-                        state.input.clone(),
-                        state.split_size.trim().to_string(),
-                    ),
-                    ToolKind::Merge => {
-                        ToolHandle::start_merge(tool_path, state.input.clone(), output_path.clone())
-                    }
-                };
-                TOOL_HANDLE.with(|cell| *cell.borrow_mut() = Some(handle));
-                close = true;
-            }
+                {
+                    close = true;
+                }
+            });
             close
         },
     );
@@ -1055,8 +1297,12 @@ fn render_tool_status_dialog(
     ctx: &egui::Context,
     snapshot: &gguf_tools::ToolSnapshot,
     lang: &i18n::Language,
+    pal: &Palette,
 ) {
     let running = matches!(snapshot.state, ToolState::Running);
+    if matches!(snapshot.state, ToolState::Done { .. }) {
+        invalidate_scan_cache();
+    }
     let title = match &snapshot.state {
         ToolState::Running | ToolState::Cancelled => match snapshot.operation {
             ToolOperation::Split => i18n::t(i18n::Key::SplitDialogTitle, lang),
@@ -1066,38 +1312,39 @@ fn render_tool_status_dialog(
         ToolState::Error(_) => i18n::t(i18n::Key::ToolErrorTitle, lang),
     };
 
-    let should_close = widgets::dialog(
+    let should_close = widgets::figma_dialog(
         ctx,
         "gguf_tool_status_dialog",
         title,
         460.0,
         ctx.content_rect().height() * 0.8,
+        pal,
         |ui, _avail_h| match &snapshot.state {
             ToolState::Running => {
                 ui.horizontal(|ui| {
-                    ui.add(egui::Spinner::new().color(ui.visuals().strong_text_color()));
+                    ui.add(egui::Spinner::new().color(pal.accent));
                     let label = match snapshot.operation {
                         ToolOperation::Split => i18n::t(i18n::Key::ToolRunningSplit, lang),
                         ToolOperation::Merge => i18n::t(i18n::Key::ToolRunningMerge, lang),
                     };
-                    ui.label(label);
+                    ui.label(egui::RichText::new(label).size(13.0).color(pal.text_soft));
                     ui.label(
                         egui::RichText::new(format!(
                             "({} {:.1}s)",
                             i18n::t(i18n::Key::ToolElapsed, lang),
                             snapshot.elapsed_secs
                         ))
-                        .small()
-                        .color(ui.visuals().weak_text_color()),
+                        .size(12.0)
+                        .color(pal.text_muted),
                     );
                 });
                 if !snapshot.last_line.is_empty() {
                     ui.add_space(8.0);
                     ui.label(
                         egui::RichText::new(&snapshot.last_line)
-                            .small()
+                            .size(12.0)
                             .monospace()
-                            .color(ui.visuals().weak_text_color()),
+                            .color(pal.text_muted),
                     );
                 }
             }
@@ -1106,35 +1353,58 @@ fn render_tool_status_dialog(
                     ui,
                     i18n::t(i18n::Key::ToolOutputLabel, lang),
                     &output.display().to_string(),
+                    pal,
                 );
             }
             ToolState::Error(message) => {
-                ui.colored_label(ui.visuals().error_fg_color, message);
+                ui.label(
+                    egui::RichText::new(message)
+                        .size(13.0)
+                        .color(pal.danger_red),
+                );
             }
             ToolState::Cancelled => {
-                ui.label(i18n::t(i18n::Key::ToolCancelled, lang));
+                ui.label(
+                    egui::RichText::new(i18n::t(i18n::Key::ToolCancelled, lang))
+                        .size(13.0)
+                        .color(pal.text_soft),
+                );
             }
         },
         |ui| {
-            if running {
-                if ui
-                    .add(winui::FluentButton::new(i18n::t(
-                        i18n::Key::BtnCancel,
-                        lang,
-                    )))
+            let mut close = false;
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if running {
+                    if widgets::figma_auto_pill(
+                        ui,
+                        ui.id().with("tool_status_cancel"),
+                        i18n::t(i18n::Key::BtnCancel, lang),
+                        false,
+                        true,
+                        pal,
+                    )
                     .clicked()
+                    {
+                        TOOL_HANDLE.with(|cell| {
+                            if let Some(handle) = cell.borrow().as_ref() {
+                                handle.request_cancel();
+                            }
+                        });
+                    }
+                } else if widgets::figma_auto_pill(
+                    ui,
+                    ui.id().with("tool_status_close"),
+                    i18n::t(i18n::Key::BtnClose, lang),
+                    true,
+                    true,
+                    pal,
+                )
+                .clicked()
                 {
-                    TOOL_HANDLE.with(|cell| {
-                        if let Some(handle) = cell.borrow().as_ref() {
-                            handle.request_cancel();
-                        }
-                    });
+                    close = true;
                 }
-                false
-            } else {
-                ui.add(winui::FluentButton::new(i18n::t(i18n::Key::BtnClose, lang)))
-                    .clicked()
-            }
+            });
+            close
         },
     );
 
@@ -1154,168 +1424,231 @@ pub fn cancel_tool_task() {
     });
 }
 
-pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) {
-    let accent = crate::theme::accent_color(&settings.accent_color);
+pub fn render_for_dialog(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &i18n::Language,
+    pal: &Palette,
+    card_w: f32,
+) {
+    let _ = render(ui, settings, lang, pal, card_w);
+}
 
-    // 模型详情弹窗跨帧状态（Ui 临时数据）
+pub fn render(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &i18n::Language,
+    pal: &Palette,
+    card_w: f32,
+) -> Vec<f32> {
+    let mut tops = Vec::new();
     let popup_id = ui.id().with("model_details_popup");
-    // 本帧由详情按钮点击产生的异步加载任务
     let mut pending_promise: Option<Promise<Result<ModelDetails, String>>> = None;
-    // 本帧由模型条目工具按钮触发的分割 / 合并请求
     let mut tool_request: Option<ToolRequest> = None;
 
     // ── 模型文件夹 ──
-    widgets::card(
+    let (r_dir, _) = widgets::figma_card(
         ui,
         i18n::t(i18n::Key::PanelModelTitle, lang),
-        accent,
+        pal,
+        card_w,
         |ui| {
+            widgets::figma_field_header(
+                ui,
+                i18n::t(i18n::Key::LabelModelDir, lang),
+                None,
+                pal,
+            );
+            ui.add_space(6.0);
+            let mut dir_str = settings.model_dir.to_string_lossy().to_string();
+            let input_w = (card_w - 118.0).max(240.0);
+            if widgets::figma_input_box(
+                ui,
+                ui.id().with("model_dir_input"),
+                &mut dir_str,
+                input_w,
+                "",
+                pal,
+            ) {
+                settings.model_dir = PathBuf::from(&dir_str);
+                invalidate_scan_cache();
+            }
+            ui.add_space(10.0);
             ui.horizontal(|ui| {
-                ui.label(i18n::t(i18n::Key::LabelModelDir, lang));
-                let mut dir_str = settings.model_dir.to_string_lossy().to_string();
-                let response = ui.add(winui::FluentTextEdit::new(&mut dir_str));
-                if response.changed() {
-                    settings.model_dir = std::path::PathBuf::from(&dir_str);
-                }
-            });
-
-            ui.horizontal(|ui| {
-                if ui
-                    .add(winui::FluentButton::new(i18n::t(
-                        i18n::Key::BtnSelectFolder,
-                        lang,
-                    )))
-                    .clicked()
+                ui.spacing_mut().item_spacing.x = 10.0;
+                if widgets::figma_auto_pill(
+                    ui,
+                    ui.id().with("model_dir_pick"),
+                    i18n::t(i18n::Key::BtnSelectFolder, lang),
+                    false,
+                    true,
+                    pal,
+                )
+                .clicked()
                 {
                     if let Some(path) = rfd::FileDialog::new()
                         .set_title(i18n::t(i18n::Key::DialogSelectFolder, lang))
                         .pick_folder()
                     {
                         settings.model_dir = path;
+                        invalidate_scan_cache();
                     }
                 }
-                if ui
-                    .add(winui::FluentButton::new(i18n::t(
-                        i18n::Key::BtnAutoDetect,
-                        lang,
-                    )))
-                    .clicked()
+                if widgets::figma_auto_pill(
+                    ui,
+                    ui.id().with("model_dir_detect"),
+                    i18n::t(i18n::Key::BtnAutoDetect, lang),
+                    false,
+                    true,
+                    pal,
+                )
+                .clicked()
                 {
                     if let Some(path) = auto_detect_model_dir() {
                         settings.model_dir = path;
                     } else {
-                        settings.model_dir = std::path::PathBuf::from("");
+                        settings.model_dir = PathBuf::new();
                     }
+                    invalidate_scan_cache();
                 }
                 let model_dir_exists = auto_detect_model_dir().is_some();
-                let btn = winui::FluentButton::new(i18n::t(i18n::Key::BtnCreateModelDir, lang));
-                if ui.add_enabled(!model_dir_exists, btn).clicked() {
+                if widgets::figma_auto_pill(
+                    ui,
+                    ui.id().with("model_dir_create"),
+                    i18n::t(i18n::Key::BtnCreateModelDir, lang),
+                    false,
+                    !model_dir_exists,
+                    pal,
+                )
+                .clicked()
+                {
                     if let Ok(exe_dir) = std::env::current_exe() {
                         if let Some(parent) = exe_dir.parent() {
                             let models_dir = parent.join("models");
                             let _ = std::fs::create_dir_all(&models_dir);
                             settings.model_dir = models_dir;
+                            invalidate_scan_cache();
                         }
                     }
                 }
             });
         },
     );
+    tops.push(r_dir.min.y);
 
-    // 未选择模型文件夹时，下方区域留空（不显示提示文本）
+    // 未选择模型文件夹时，下方区域留空
     if settings.model_dir.as_os_str().is_empty() {
-        return;
+        return tops;
     }
 
+    ui.add_space(18.0);
     // ── 模型文件 ──
-    widgets::card(ui, i18n::t(i18n::Key::SectionModels, lang), accent, |ui| {
-        let selected_model = settings.model_path.clone();
-        render_file_list(
-            ui,
-            &settings.model_dir,
-            selected_model,
-            &mut |path| {
-                settings.model_path = path;
-            },
-            &mut |path| {
-                let lang = lang.clone();
-                let promise = Promise::spawn_thread("load_model_details", move || {
-                    load_model_details(&path, &lang)
-                });
-                pending_promise = Some(promise);
-            },
-            &mut |request| {
-                tool_request = Some(request);
-            },
-            lang,
-            FileMode::Main,
-            accent,
-        );
-    });
+    let (r_main, _) = widgets::figma_card(
+        ui,
+        i18n::t(i18n::Key::SectionModels, lang),
+        pal,
+        card_w,
+        |ui| {
+            let selected_model = settings.model_path.clone();
+            render_file_list(
+                ui,
+                &settings.model_dir,
+                selected_model,
+                &mut |path| {
+                    settings.model_path = path;
+                },
+                &mut |path| {
+                    let lang = lang.clone();
+                    pending_promise = Some(Promise::spawn_thread("load_model_details", move || {
+                        load_model_details(&path, &lang)
+                    }));
+                },
+                &mut |request| {
+                    tool_request = Some(request);
+                },
+                lang,
+                FileMode::Main,
+                pal,
+            );
+        },
+    );
+    tops.push(r_main.min.y);
 
+    ui.add_space(18.0);
     // ── mmproj ──
-    widgets::card(ui, i18n::t(i18n::Key::SectionMmproj, lang), accent, |ui| {
-        let selected_mmproj = settings.mmproj_path.clone();
-        render_file_list(
-            ui,
-            &settings.model_dir,
-            selected_mmproj.clone(),
-            &mut |path| {
-                settings.mmproj_path = if selected_mmproj == path {
-                    std::path::PathBuf::new()
-                } else {
-                    path
-                };
-            },
-            &mut |path| {
-                let lang = lang.clone();
-                let promise = Promise::spawn_thread("load_model_details", move || {
-                    load_model_details(&path, &lang)
-                });
-                pending_promise = Some(promise);
-            },
-            &mut |_| {},
-            lang,
-            FileMode::Mmproj,
-            accent,
-        );
-    });
+    let (r_mmproj, _) = widgets::figma_card(
+        ui,
+        i18n::t(i18n::Key::SectionMmproj, lang),
+        pal,
+        card_w,
+        |ui| {
+            let selected_mmproj = settings.mmproj_path.clone();
+            render_file_list(
+                ui,
+                &settings.model_dir,
+                selected_mmproj.clone(),
+                &mut |path| {
+                    settings.mmproj_path = if selected_mmproj == path {
+                        PathBuf::new()
+                    } else {
+                        path
+                    };
+                },
+                &mut |path| {
+                    let lang = lang.clone();
+                    pending_promise = Some(Promise::spawn_thread("load_model_details", move || {
+                        load_model_details(&path, &lang)
+                    }));
+                },
+                &mut |_| {},
+                lang,
+                FileMode::Mmproj,
+                pal,
+            );
+        },
+    );
+    tops.push(r_mmproj.min.y);
 
+    ui.add_space(18.0);
     // ── DFlash ──
-    widgets::card(ui, i18n::t(i18n::Key::SectionDflash, lang), accent, |ui| {
-        let selected_dflash = settings.dflash_path.clone();
-        render_file_list(
-            ui,
-            &settings.model_dir,
-            selected_dflash.clone(),
-            &mut |path| {
-                settings.dflash_path = if selected_dflash == path {
-                    std::path::PathBuf::new()
-                } else {
-                    path
-                };
-            },
-            &mut |path| {
-                let lang = lang.clone();
-                let promise = Promise::spawn_thread("load_model_details", move || {
-                    load_model_details(&path, &lang)
-                });
-                pending_promise = Some(promise);
-            },
-            &mut |_| {},
-            lang,
-            FileMode::Dflash,
-            accent,
-        );
-    });
+    let (r_dflash, _) = widgets::figma_card(
+        ui,
+        i18n::t(i18n::Key::SectionDflash, lang),
+        pal,
+        card_w,
+        |ui| {
+            let selected_dflash = settings.dflash_path.clone();
+            render_file_list(
+                ui,
+                &settings.model_dir,
+                selected_dflash.clone(),
+                &mut |path| {
+                    settings.dflash_path = if selected_dflash == path {
+                        PathBuf::new()
+                    } else {
+                        path
+                    };
+                },
+                &mut |path| {
+                    let lang = lang.clone();
+                    pending_promise = Some(Promise::spawn_thread("load_model_details", move || {
+                        load_model_details(&path, &lang)
+                    }));
+                },
+                &mut |_| {},
+                lang,
+                FileMode::Dflash,
+                pal,
+            );
+        },
+    );
+    tops.push(r_dflash.min.y);
 
     // ── 模型详情弹窗 ──
-    // 本帧点击了详情按钮：将异步任务存入 thread_local，确保弹窗打开
     if let Some(promise) = pending_promise.take() {
         DETAIL_PROMISE.with(|cell| {
             *cell.borrow_mut() = Some(promise);
         });
-        // 若弹窗尚未打开，初始化一个空状态
         ui.data_mut(|map| {
             map.insert_temp(
                 popup_id,
@@ -1327,7 +1660,6 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
         });
     }
 
-    // 轮询 thread_local 中的异步任务，完成后写入弹窗状态
     DETAIL_PROMISE.with(|cell| {
         let mut guard = cell.borrow_mut();
         if let Some(ref promise) = *guard {
@@ -1354,49 +1686,50 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
         }
     });
 
-    // 读取弹窗状态（跨帧保持打开，直到用户关闭）
     let mut popup = ui.data(|map| map.get_temp::<DetailsPopupState>(popup_id));
     if let Some(ref mut state) = popup {
         if state.open {
             let ctx = ui.ctx();
-            // 只读详情弹窗：无操作按钮，footer 闭包直接返回 false；
-            // 关闭按钮 / Esc / 点击背景均由 dialog 内部处理并返回 true
-            let should_close = widgets::dialog(
+            let should_close = widgets::figma_dialog(
                 ctx,
                 "model_details_dialog",
                 i18n::t(i18n::Key::DetailsWindowTitle, lang),
-                340.0,
+                380.0,
                 ctx.content_rect().height() * 0.8,
+                pal,
                 |ui, _avail_h| {
-                    // 显示详情或加载状态
                     if let Some(ref details) = state.details {
                         let unknown = i18n::t(i18n::Key::DetailsUnknown, lang).to_string();
-
                         detail_row(
                             ui,
                             i18n::t(i18n::Key::DetailsFileName, lang),
                             &details.file_name,
+                            pal,
                         );
                         detail_row(
                             ui,
                             i18n::t(i18n::Key::DetailsFileSize, lang),
                             &format_file_size(details.file_size),
+                            pal,
                         );
                         ui.separator();
                         detail_row(
                             ui,
                             i18n::t(i18n::Key::DetailsArchitecture, lang),
                             &details.architecture,
+                            pal,
                         );
                         detail_row(
                             ui,
                             i18n::t(i18n::Key::DetailsParameters, lang),
                             &details.parameters,
+                            pal,
                         );
                         detail_row(
                             ui,
                             i18n::t(i18n::Key::DetailsQuantization, lang),
                             &details.quantization,
+                            pal,
                         );
                         detail_row(
                             ui,
@@ -1404,7 +1737,8 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                             &details
                                 .context_length
                                 .map(|v| v.to_string())
-                                .unwrap_or(unknown.clone()),
+                                .unwrap_or_else(|| unknown.clone()),
+                            pal,
                         );
                         detail_row(
                             ui,
@@ -1412,7 +1746,8 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                             &details
                                 .embedding_length
                                 .map(|v| v.to_string())
-                                .unwrap_or(unknown.clone()),
+                                .unwrap_or_else(|| unknown.clone()),
+                            pal,
                         );
                         detail_row(
                             ui,
@@ -1420,30 +1755,31 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                             &details
                                 .block_count
                                 .map(|v| v.to_string())
-                                .unwrap_or(unknown.clone()),
+                                .unwrap_or_else(|| unknown.clone()),
+                            pal,
                         );
                         detail_row(
                             ui,
                             i18n::t(i18n::Key::DetailsTensorCount, lang),
                             &details.tensor_count.to_string(),
+                            pal,
                         );
-                        // N-gram 大小（若模型包含 per_layer_token_embd.weight 张量）
                         if let Some(ngram_size) = details.ngram_tensor_size {
                             detail_row(
                                 ui,
                                 i18n::t(i18n::Key::DetailsNGramTensorSize, lang),
                                 &format_file_size(ngram_size),
+                                pal,
                             );
                         }
                     } else {
-                        // 异步任务进行中，显示加载指示器
                         ui.horizontal(|ui| {
-                            if settings.dark_mode {
-                                ui.spinner();
-                            } else {
-                                ui.add(egui::Spinner::new().color(egui::Color32::BLACK));
-                            }
-                            ui.label(i18n::t(i18n::Key::Loading, lang));
+                            ui.add(egui::Spinner::new().color(pal.accent));
+                            ui.label(
+                                egui::RichText::new(i18n::t(i18n::Key::Loading, lang))
+                                    .size(13.0)
+                                    .color(pal.text_soft),
+                            );
                         });
                     }
                 },
@@ -1452,7 +1788,7 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
             state.open = !should_close;
         }
     }
-    // 写回弹窗状态：打开则保留，关闭则清理
+
     match popup {
         Some(state) if state.open => {
             ui.data_mut(|map| map.insert_temp(popup_id, state));
@@ -1467,8 +1803,8 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
     if let Some(request) = tool_request {
         open_tool_dialog(ui, request, settings);
     }
-    render_tool_dialog(ui.ctx(), lang);
+    render_tool_dialog(ui.ctx(), lang, pal);
 
-    // 底部留 2px，与预设/日志面板的底部边距约定一致
     ui.add_space(2.0);
+    tops
 }

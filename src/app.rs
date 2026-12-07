@@ -1,36 +1,19 @@
-use crate::config::settings::{
-    is_rpc_binary_name, is_server_binary_name, AppSettings, SettingsManager,
-};
+use crate::build::{BuildHandle, BuildLog, CloneHandle};
+use crate::config::settings::{AppSettings, SettingsManager};
 use crate::downloader::DownloadHandle;
 use crate::engine::rpc::{RpcManager, RpcState};
 use crate::engine::server::{ServerManager, ServerState};
 use crate::env_check::{self, EnvCheckHandle, EnvCheckState};
-
-use crate::build::{BuildHandle, BuildLog, CloneHandle};
 use crate::i18n::{self, Language};
+use crate::icons::IconCache;
+use crate::motion::CubicBezier;
 use crate::spacing_debugger::SpacingDebugger;
-use crate::ui::{
-    build_panel, launch_commands_panel, log_panel, mcp_panel, model_panel, params_panel,
-    presets_panel, rpc_panel, server_panel, settings_panel, widgets,
-};
-use egui::Color32;
-
-/// 侧边栏导航分区（用枚举路由，避免依赖本地化字符串）
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum NavSection {
-    Server,
-    Rpc,
-    Model,
-    Params,
-    Mcp,
-    Log,
-    RpcLog,
-    Commands,
-    Presets,
-    Build,
-    BuildLog,
-    Settings,
-}
+use crate::telemetry::TelemetryHandle;
+use crate::theme::Palette;
+use crate::ui::launch_screen::draw_launch_screen;
+use crate::ui::shell_state::{NavPage, ScreenMode, TransitionKind, UiShellState};
+use crate::ui::workbench::{draw_workbench, WorkbenchContext};
+use crate::ui::model_panel;
 
 pub struct LlamaLauncherApp {
     settings: AppSettings,
@@ -42,35 +25,28 @@ pub struct LlamaLauncherApp {
     env_check: EnvCheckHandle,
     clone_handle: CloneHandle,
     build_handle: BuildHandle,
+    telemetry: TelemetryHandle,
+    shell: UiShellState,
+    icons: IconCache,
     check_update: Option<poll_promise::Promise<(String, Option<String>)>>,
-    install_exit_timer: f32, // 自更新安装阶段：显示"正在安装"的倒计时
+    install_exit_timer: f32,
     preset_share: crate::ui::preset_share::PresetShareUi,
     preset_config: crate::ui::preset_share::PresetConfigUi,
-    /// 预设启动结果通知：(是否成功, 消息, 过期时间戳)；到期自动清除
     preset_start_notice: Option<(bool, String, f64)>,
-    /// 预设启动监听：Some(true)=Server，Some(false)=RPC；状态机到终态后转为通知
     preset_start_watch: Option<bool>,
-    nav: NavSection,
-    logo: Option<egui::TextureHandle>,
     theme_applied: (bool, String),
     show_about: bool,
     lang: Language,
-    auto_start_server_on_first_frame: bool, // 新增
-    start_minimized: bool,                  // 开机自启时最小化到任务栏
-    debug_mode: bool,                       // egui Inspector / 调试模式开关
-    spacing_debugger: SpacingDebugger,      // UI 间距可视化工具
-    native_theme_synced: bool,              // 原生窗口属性是否已同步过（首帧兜底，仅一次）
+    auto_start_server_on_first_frame: bool,
+    start_minimized: bool,
+    debug_mode: bool,
+    spacing_debugger: SpacingDebugger,
+    native_theme_synced: bool,
     last_system_dark: Option<bool>,
-    /// 推迟到首帧安装：egui 0.35 在首次 Context::run() 前不初始化字体表，
-    /// 此时访问 ctx.fonts() 会 panic
-    winui_installed: bool,
-    /// 已调用 set_fonts 把 iconflow 字体族写入字体表
-    icon_fonts_loaded: bool,
-    /// 字体族已可用于排版。set_fonts 的改动要到下一个帧边界才生效，
-    /// 故比 icon_fonts_loaded 再晚一帧，否则首次排版会因字体族未绑定而 panic
-    icon_fonts_ready: bool,
-    /// 实时保存用：上次成功落盘的设置序列化快照，仅在 realtime_save 开启时比较
-    last_saved_snapshot: String,
+    last_system_theme_check_at: f64,
+    last_saved_snapshot: Vec<u8>,
+    realtime_save_buf: Vec<u8>,
+    last_realtime_check_at: f64,
 }
 
 impl LlamaLauncherApp {
@@ -104,46 +80,14 @@ impl LlamaLauncherApp {
         let server_manager = ServerManager::new();
         let rpc_manager = RpcManager::new();
 
-        // UI 放大倍率（1.5 → 1.3 → 1.2 逐步下调）。
-        // WinUI 3 控件尺寸改由 fluent-egui 提供后，倍率会整体放大它们：
-        // 库实测 interact_size 为 40x32、FluentButton 高 32，
-        // 1.2 倍下即约 48x38 / 38，与 WinUI 3 的视觉基准偏离过大。
-        cc.egui_ctx.set_zoom_factor(1.2);
+        // Figma 3.0 采用 1301x830 1:1 像素基准，无需 Zoom 倍率放大
+        cc.egui_ctx.set_zoom_factor(1.0);
 
-        let mut last_system_dark = None;
-        // 如果为跟随系统模式，启动时检测一次
+        // 无论初始模式为何，都检测一次系统主题并缓存，防止运行时切换到 "跟随系统" 时落入 Light 兜底
+        let detected_sys_dark = detect_system_dark(&cc.egui_ctx);
+        let last_system_dark = Some(detected_sys_dark);
         if settings.theme_mode == "auto" {
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                if let Ok(output) = std::process::Command::new("reg")
-                    .args([
-                        "query",
-                        "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-                        "/v",
-                        "AppsUseLightTheme",
-                    ])
-                    .creation_flags(0x0800_0000u32)
-                    .output()
-                {
-                    if output.status.success() {
-                        let stdout = String::from_utf8_lossy(&output.stdout);
-                        for line in stdout.lines() {
-                            if line.contains("AppsUseLightTheme") {
-                                settings.dark_mode = line
-                                    .split_whitespace()
-                                    .last()
-                                    .is_some_and(|v| v.contains("0x0"));
-                                last_system_dark = Some(settings.dark_mode);
-                            }
-                        }
-                    }
-                }
-            }
-            if last_system_dark.is_none() {
-                settings.dark_mode = false;
-                last_system_dark = Some(false);
-            }
+            settings.dark_mode = detected_sys_dark;
         } else {
             settings.dark_mode = settings.theme_mode == "dark";
         }
@@ -151,9 +95,6 @@ impl LlamaLauncherApp {
         // 应用主题
         let accent = crate::theme::parse_hex(&settings.accent_color);
         crate::theme::apply_theme(&cc.egui_ctx, settings.dark_mode, accent);
-
-        // 加载 llama 图标纹理
-        let logo = load_logo_texture(&cc.egui_ctx);
 
         // 同步日志开关状态到全局标志
         crate::set_log_to_file(settings.log_to_file);
@@ -163,8 +104,39 @@ impl LlamaLauncherApp {
 
         let build_log = BuildLog::default();
 
+        let initial_screen = if settings.default_start_view == "launch" {
+            ScreenMode::Launch
+        } else {
+            ScreenMode::Workbench
+        };
+        let initial_page = if settings.default_start_view == "server" {
+            NavPage::Server
+        } else {
+            NavPage::Presets
+        };
+        let active_preset_name = settings
+            .auto_start_preset_name
+            .clone()
+            .filter(|n| settings.presets.iter().any(|p| &p.name == n))
+            .or_else(|| {
+                settings
+                    .presets
+                    .iter()
+                    .find(|p| !p.model_path.as_os_str().is_empty() && p.model_path == settings.model_path)
+                    .map(|p| p.name.clone())
+            })
+            .or_else(|| settings.presets.first().map(|p| p.name.clone()));
+
+        let shell = UiShellState {
+            screen: initial_screen,
+            active_page: initial_page,
+            active_preset_name,
+            ..Default::default()
+        };
+
         // 实时保存快照：在自启动预设应用之后取，作为"已落盘"的基线
-        let last_saved_snapshot = serde_json::to_string(&settings).unwrap_or_default();
+        let last_saved_snapshot = serde_json::to_vec(&settings).unwrap_or_default();
+        let realtime_save_buf = Vec::with_capacity(last_saved_snapshot.len());
 
         Self {
             settings,
@@ -176,15 +148,16 @@ impl LlamaLauncherApp {
             env_check: EnvCheckHandle::new(),
             clone_handle: CloneHandle::new(build_log.clone()),
             build_handle: BuildHandle::new(build_log),
+            telemetry: TelemetryHandle::new(),
+            shell,
+            icons: IconCache::default(),
             check_update: None,
             install_exit_timer: 0.0,
             preset_share: crate::ui::preset_share::PresetShareUi::default(),
             preset_config: crate::ui::preset_share::PresetConfigUi::default(),
             preset_start_notice: None,
             preset_start_watch: None,
-            nav: NavSection::Server,
-            logo,
-            theme_applied: (true, String::new()), // 重新应用逻辑在 update 中处理
+            theme_applied: (true, String::new()),
             show_about: false,
             lang,
             auto_start_server_on_first_frame,
@@ -193,10 +166,10 @@ impl LlamaLauncherApp {
             spacing_debugger: SpacingDebugger::new(),
             native_theme_synced: false,
             last_system_dark,
-            winui_installed: false,
-            icon_fonts_loaded: false,
-            icon_fonts_ready: false,
+            last_system_theme_check_at: 0.0,
             last_saved_snapshot,
+            realtime_save_buf,
+            last_realtime_check_at: 0.0,
         }
     }
 
@@ -205,386 +178,16 @@ impl LlamaLauncherApp {
             log::error!("保存配置失败: {}", e);
         }
     }
-
-    fn render_server_controls(&mut self, ui: &mut egui::Ui) {
-        let server_state = self.server_manager.state();
-        let start_fill = egui::Color32::from_rgb(40, 120, 40);
-        let stop_fill = egui::Color32::from_rgb(180, 50, 50);
-        match &server_state {
-            ServerState::Idle | ServerState::Error(_) => {
-                let server_path_valid = self
-                    .settings
-                    .server_path
-                    .file_name()
-                    .and_then(|f| f.to_str())
-                    .is_some_and(is_server_binary_name);
-                let can_start =
-                    server_path_valid && !self.settings.model_path.as_os_str().is_empty();
-                let resp = ui.add_enabled(
-                    can_start,
-                    widgets::rounded_button(
-                        i18n::t(i18n::Key::BtnStartServer, &self.lang),
-                        Some(start_fill),
-                    ),
-                );
-                if self.debug_mode {
-                    self.spacing_debugger.rects.push(resp.rect);
-                }
-                if resp.clicked() {
-                    self.server_manager.start(&self.settings);
-                }
-                // Error 状态时显示错误信息
-                if let ServerState::Error(err) = &server_state {
-                    ui.label(
-                        egui::RichText::new(err.text(&self.lang))
-                            .color(egui::Color32::from_rgb(255, 80, 80))
-                            .small(),
-                    );
-                }
-            }
-            ServerState::Running => {
-                let resp = ui.add(widgets::rounded_button(
-                    i18n::t(i18n::Key::BtnStopServer, &self.lang),
-                    Some(stop_fill),
-                ));
-                if self.debug_mode {
-                    self.spacing_debugger.rects.push(resp.rect);
-                }
-                if resp.clicked() {
-                    self.server_manager.stop();
-                }
-            }
-            ServerState::Starting | ServerState::Stopping => {
-                let resp = ui.label(i18n::t(i18n::Key::StatusProcessing, &self.lang));
-                if self.debug_mode {
-                    self.spacing_debugger.rects.push(resp.rect);
-                }
-            }
-        }
-    }
-
-    fn render_rpc_controls(&mut self, ui: &mut egui::Ui) {
-        let rpc_state = self.rpc_manager.state();
-        let rpc_start_fill = egui::Color32::from_rgb(40, 100, 140);
-        let rpc_stop_fill = egui::Color32::from_rgb(180, 50, 50);
-        match &rpc_state {
-            RpcState::Idle | RpcState::Error(_) => {
-                let rpc_path_valid = self
-                    .settings
-                    .rpc_server_path
-                    .file_name()
-                    .and_then(|f| f.to_str())
-                    .is_some_and(is_rpc_binary_name);
-                let resp = ui.add_enabled(
-                    rpc_path_valid,
-                    widgets::rounded_button(
-                        i18n::t(i18n::Key::BtnStartRpc, &self.lang),
-                        Some(rpc_start_fill),
-                    ),
-                );
-                if self.debug_mode {
-                    self.spacing_debugger.rects.push(resp.rect);
-                }
-                if resp.clicked() {
-                    self.rpc_manager.start(&self.settings);
-                }
-                // Error 状态时显示错误信息
-                if let RpcState::Error(err) = &rpc_state {
-                    ui.label(
-                        egui::RichText::new(err.text(&self.lang))
-                            .color(egui::Color32::from_rgb(255, 80, 80))
-                            .small(),
-                    );
-                }
-            }
-            RpcState::Running => {
-                let resp = ui.add(widgets::rounded_button(
-                    i18n::t(i18n::Key::BtnStopRpc, &self.lang),
-                    Some(rpc_stop_fill),
-                ));
-                if self.debug_mode {
-                    self.spacing_debugger.rects.push(resp.rect);
-                }
-                if resp.clicked() {
-                    self.rpc_manager.stop();
-                }
-            }
-            RpcState::Starting | RpcState::Stopping => {
-                let resp = ui.label(i18n::t(i18n::Key::StatusProcessing, &self.lang));
-                if self.debug_mode {
-                    self.spacing_debugger.rects.push(resp.rect);
-                }
-            }
-        }
-    }
-
-    fn render_web_client_button(&mut self, ui: &mut egui::Ui) {
-        let accent = crate::theme::accent_color(&self.settings.accent_color);
-        let web_accent =
-            egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 175);
-        // 可用条件：网页客户端开关开启 且 server 日志出现 "llama_server: listening on"
-        let web_ready = self.settings.web_ui_enabled && self.server_manager.is_listening();
-        let resp = ui.add_enabled(
-            web_ready,
-            widgets::rounded_button(
-                i18n::t(i18n::Key::BtnOpenWebClient, &self.lang),
-                Some(web_accent),
-            ),
-        );
-        if self.debug_mode {
-            self.spacing_debugger.rects.push(resp.rect);
-        }
-        if resp.clicked() {
-            open_web_client_url(&self.settings.host, self.settings.port);
-        }
-    }
-
-    fn render_sidebar(&mut self, ui: &mut egui::Ui) {
-        // 侧边栏填充色取 app 层实色（与卡片同色），去掉默认分隔线。
-        // 不能读 panel_fill：库把它设成透明好让 Mica 透出来，但 Mica 跟随的是 Windows
-        // 系统主题而非本应用的 dark_mode，系统浅色时深色主题下这里会透出白色。
-        let sidebar_fill = if self.settings.dark_mode {
-            Color32::from_rgb(43, 43, 43) // #2B2B2B = WinUI3 card_bg
-        } else {
-            Color32::from_rgb(255, 255, 255) // #FFFFFF = WinUI3 card_bg
-        };
-        // 圆角挖掉的弧形区没有任何 egui 图元，会漏到窗口底层由 DWM 决定颜色（随系统主题/
-        // 焦点/最大化漂移，深色下呈黑方角）。故先铺顶栏色方角底，再叠圆角本体。
-        let backing_fill = if self.settings.dark_mode {
-            Color32::from_rgb(32, 32, 32) // #202020 = render_top_bar 的 fill
-        } else {
-            Color32::from_rgb(243, 243, 243) // #F3F3F3 = render_top_bar 的 fill
-        };
-        egui::Panel::left("sidebar")
-            .resizable(false)
-            .show_separator_line(false)
-            .default_size(198.0)
-            .min_size(198.0)
-            .max_size(198.0)
-            // 方角底色：不设 corner_radius，否则弧形区又漏回 DWM
-            .frame(
-                egui::Frame::default()
-                    .fill(backing_fill)
-                    .stroke(egui::Stroke::NONE),
-            )
-            .show(ui, |ui| {
-                // inner_margin 为 0，闭包开头 max_rect() 即整个面板矩形，与方角底色同尺寸
-                let rect = ui.max_rect();
-                ui.painter()
-                    .rect_filled(rect, egui::CornerRadius::same(6), sidebar_fill);
-                let accent = crate::theme::accent_color(&self.settings.accent_color);
-
-                ui.add_space(10.0);
-                // 品牌区：logo 放在带边框的圆角方框内（对齐 HTML .brand .logo）
-                ui.horizontal(|ui| {
-                    ui.add_space(14.0);
-                    let logo_box = egui::Frame::default()
-                        .fill(ui.visuals().widgets.noninteractive.bg_fill)
-                        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-                        .corner_radius(8.0)
-                        .inner_margin(egui::Margin::same(4));
-                    let _ = logo_box.show(ui, |ui| {
-                        if let Some(tex) = &self.logo {
-                            ui.image((tex.id(), egui::vec2(28.0, 28.0)));
-                        }
-                    });
-                    ui.add_space(0.0);
-                    ui.vertical(|ui| {
-                        // 注：不能用 ui.strong() —— 浅色模式下 strong 文字为白色会隐形
-                        // 对齐 HTML 品牌：llama.cpp（大）+ Launcher（小）+ 版本号
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new("llama.cpp")
-                                    .color(ui.visuals().text_color())
-                                    .size(14.0),
-                            );
-                            ui.label(
-                                egui::RichText::new("Launcher")
-                                    .color(ui.visuals().weak_text_color())
-                                    .size(13.0)
-                                    .strong(),
-                            );
-                        });
-                        ui.label(
-                            egui::RichText::new(concat!("v", env!("CARGO_PKG_VERSION")))
-                                .color(ui.visuals().weak_text_color())
-                                .size(10.0),
-                        );
-                    });
-                });
-                // HTML 侧栏无顶部分隔线（依赖 border-right），这里用间距代替
-                ui.add_space(12.0);
-
-                let items = [
-                    (
-                        NavSection::Server,
-                        widgets::NavIcon::Server,
-                        i18n::t(i18n::Key::NavServer, &self.lang),
-                    ),
-                    (
-                        NavSection::Rpc,
-                        widgets::NavIcon::Rpc,
-                        i18n::t(i18n::Key::NavRpc, &self.lang),
-                    ),
-                    (
-                        NavSection::Model,
-                        widgets::NavIcon::Model,
-                        i18n::t(i18n::Key::TabModel, &self.lang),
-                    ),
-                    (
-                        NavSection::Params,
-                        widgets::NavIcon::Params,
-                        i18n::t(i18n::Key::TabParams, &self.lang),
-                    ),
-                    (
-                        NavSection::Mcp,
-                        widgets::NavIcon::Mcp,
-                        i18n::t(i18n::Key::TabMcp, &self.lang),
-                    ),
-                    (
-                        NavSection::Log,
-                        widgets::NavIcon::Log,
-                        i18n::t(i18n::Key::TabLog, &self.lang),
-                    ),
-                    (
-                        NavSection::RpcLog,
-                        widgets::NavIcon::RpcLog,
-                        i18n::t(i18n::Key::TabRpcLog, &self.lang),
-                    ),
-                    (
-                        NavSection::Commands,
-                        widgets::NavIcon::Commands,
-                        i18n::t(i18n::Key::TabCommands, &self.lang),
-                    ),
-                    (
-                        NavSection::Presets,
-                        widgets::NavIcon::Presets,
-                        i18n::t(i18n::Key::TabPresets, &self.lang),
-                    ),
-                    (
-                        NavSection::Build,
-                        widgets::NavIcon::Build,
-                        i18n::t(i18n::Key::NavBuild, &self.lang),
-                    ),
-                    (
-                        NavSection::BuildLog,
-                        widgets::NavIcon::BuildLog,
-                        i18n::t(i18n::Key::NavBuildLog, &self.lang),
-                    ),
-                    (
-                        NavSection::Settings,
-                        widgets::NavIcon::Settings,
-                        i18n::t(i18n::Key::NavSettings, &self.lang),
-                    ),
-                ];
-
-                for &(section, icon, label) in &items {
-                    let selected = self.nav == section;
-                    if widgets::nav_row(ui, icon, label, selected, accent).clicked() {
-                        self.nav = section;
-                    }
-                    ui.add_space(2.0); // 对齐 HTML .nav{gap:2px}
-                }
-            });
-    }
-
-    fn render_top_bar(&mut self, ui: &mut egui::Ui) {
-        let accent = crate::theme::accent_color(&self.settings.accent_color);
-
-        egui::Panel::top("top_panel")
-            .show_separator_line(false) // 去掉顶栏底部分隔线
-            .frame({
-                let mut f = egui::Frame::default();
-                f.inner_margin = egui::Margin {
-                    top: 8_i8,
-                    bottom: 6_i8,
-                    left: 16_i8,
-                    right: 16_i8,
-                };
-                // ★ 顶栏颜色统一为背景色（用户要求无色差）
-                if self.settings.dark_mode {
-                    f.fill = Color32::from_rgb(32, 32, 32); // #202020 — WinUI3 app_bg，与主内容区同
-                } else {
-                    f.fill = Color32::from_rgb(243, 243, 243); // #F3F3F3 — WinUI3 app_bg，与主内容区同
-                }
-                f
-            })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    // 右侧分组：状态点 → 控制按钮 → 主题切换（RTL 布局实现右对齐）
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::theme_toggle_button(ui, self.settings.dark_mode, accent) {
-                            self.settings.dark_mode = !self.settings.dark_mode;
-                            self.settings.theme_mode = if self.settings.dark_mode {
-                                "dark"
-                            } else {
-                                "light"
-                            }
-                            .to_string();
-                        }
-                        self.render_web_client_button(ui);
-                        self.render_rpc_controls(ui);
-                        self.render_server_controls(ui);
-
-                        let rpc_state = self.rpc_manager.state();
-                        let (r_color, rpc_error_text) = match &rpc_state {
-                            RpcState::Running => (egui::Color32::from_rgb(110, 200, 255), None),
-                            RpcState::Error(err) => (
-                                egui::Color32::from_rgb(255, 80, 80),
-                                Some(err.text(&self.lang)),
-                            ),
-                            _ => (egui::Color32::GRAY, None),
-                        };
-                        ui.label(i18n::t(i18n::Key::TabRpc, &self.lang));
-                        let r_resp = widgets::status_dot(ui, r_color);
-                        if let Some(text) = &rpc_error_text {
-                            r_resp.on_hover_text(text);
-                        }
-
-                        let server_state = self.server_manager.state();
-                        let (s_color, server_error_text) = match &server_state {
-                            ServerState::Running => (egui::Color32::from_rgb(110, 255, 140), None),
-                            ServerState::Error(err) => (
-                                egui::Color32::from_rgb(255, 80, 80),
-                                Some(err.text(&self.lang)),
-                            ),
-                            _ => (egui::Color32::GRAY, None),
-                        };
-                        ui.label(i18n::t(i18n::Key::TabServer, &self.lang));
-                        let s_resp = widgets::status_dot(ui, s_color);
-                        if let Some(text) = &server_error_text {
-                            s_resp.on_hover_text(text);
-                        }
-                    });
-                });
-            });
-    }
 }
 
 impl eframe::App for LlamaLauncherApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
-        if !self.winui_installed {
-            // set_fonts 本帧内不生效，同帧读回的 definitions 仍是旧值，
-            // 叠加 iconflow 会抹掉 install() 注册的 Segoe Fluent Icons，
-            // 令图标类控件在 epaint 内 panic —— 故拆到下一帧再叠加。
-            fluent_egui::winui::install(
-                ctx,
-                fluent_egui::winui::ThemeConfig::new(fluent_egui::winui::FluentTheme::Light),
-            );
-            self.winui_installed = true;
-        } else if !self.icon_fonts_loaded {
-            let mut fonts = ctx.fonts(|f| f.definitions().clone());
-            crate::load_icon_fonts(&mut fonts);
-            crate::load_cjk_font(&mut fonts);
-            ctx.set_fonts(fonts);
-            self.icon_fonts_loaded = true;
-        } else if !self.icon_fonts_ready {
-            // 导航图标改用 iconflow 字形（而非自绘路径）后，本级成为必需：
-            // 上一级 set_fonts 写入的字体族当帧仍不可用于排版，
-            // 直接放行会让 epaint 以 "FontFamily::Name(..) is not bound" panic。
-            self.icon_fonts_ready = true;
-        }
         ctx.request_repaint_after(std::time::Duration::from_millis(500));
+
+        // 仅在工作台界面且未最小化时保持后台硬件采样
+        let minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
+        self.telemetry
+            .set_active(self.shell.screen == ScreenMode::Workbench && !minimized);
 
         // 预设启动监听：状态机到终态后转为结果通知（Running=成功 / Error=失败 / Idle=取消）
         if let Some(is_server) = self.preset_start_watch {
@@ -674,8 +277,14 @@ impl eframe::App for LlamaLauncherApp {
             _ => self.lang,
         };
 
-        // 跟随系统模式：使用启动时缓存的系统主题值，无需运行时检测
+        // 跟随系统模式：零子进程低开销轮询系统主题，并保证首次切换即刻同步
         if self.settings.theme_mode == "auto" {
+            let now_theme = ctx.input(|i| i.time);
+            if self.last_system_dark.is_none() || (now_theme - self.last_system_theme_check_at) >= 1.5
+            {
+                self.last_system_theme_check_at = now_theme;
+                self.last_system_dark = Some(detect_system_dark(ctx));
+            }
             self.settings.dark_mode = self.last_system_dark.unwrap_or(false);
         } else {
             self.settings.dark_mode = self.settings.theme_mode == "dark";
@@ -712,6 +321,57 @@ impl eframe::App for LlamaLauncherApp {
         self.server_manager.poll_logs();
         self.rpc_manager.poll();
 
+        // 启动页运行计时器 / 启动超时计时器维护
+        let now_app = ctx.input(|i| i.time);
+        if self.server_manager.is_listening() {
+            if self.shell.running_since.is_none() {
+                self.shell.running_since = Some(now_app);
+            }
+            self.shell.starting_since = None;
+        } else if matches!(
+            self.server_manager.state(),
+            ServerState::Starting | ServerState::Running
+        ) {
+            if self.shell.starting_since.is_none() {
+                self.shell.starting_since = Some(now_app);
+            }
+        } else {
+            self.shell.running_since = None;
+            self.shell.starting_since = None;
+        }
+
+        // 进程异常退出或启动失败时触发边缘通知（防止每帧重复弹 Toast）
+        match self.server_manager.state().clone() {
+            ServerState::Error(err) => {
+                if !self.shell.notified_srv_err {
+                    self.shell.notified_srv_err = true;
+                    let hint = if matches!(self.lang, Language::Zh) {
+                        "请到「服务器日志」查看原因"
+                    } else {
+                        "check Server Logs for details"
+                    };
+                    self.shell
+                        .push_toast(format!("{} · {}", err.text(&self.lang), hint), now_app);
+                }
+            }
+            _ => self.shell.notified_srv_err = false,
+        }
+        match self.rpc_manager.state().clone() {
+            RpcState::Error(err) => {
+                if !self.shell.notified_rpc_err {
+                    self.shell.notified_rpc_err = true;
+                    let hint = if matches!(self.lang, Language::Zh) {
+                        "请到「远程调用日志」查看原因"
+                    } else {
+                        "check RPC Logs for details"
+                    };
+                    self.shell
+                        .push_toast(format!("{} · {}", err.text(&self.lang), hint), now_app);
+                }
+            }
+            _ => self.shell.notified_rpc_err = false,
+        }
+
         // 检查更新结果轮询
         if let Some(promise) = &self.check_update {
             if let Some((llama_version, new_version_tag)) = promise.ready() {
@@ -721,186 +381,127 @@ impl eframe::App for LlamaLauncherApp {
                 self.check_update = None;
             }
         }
-
-        // 版本/描述/版权拼进 message 走 p.text_secondary，三段同字号（版权原为 10.0 小字，
-        // TeachingTip 无独立文本槽，有意降级）。
-        // close_text 必须显式传：库默认值是硬编码英文 "Close"（extended.rs:2393）。
-        let about_theme = if self.settings.dark_mode {
-            fluent_egui::winui::FluentTheme::Dark
-        } else {
-            fluent_egui::winui::FluentTheme::Light
-        };
-        let about_message = [
-            i18n::t(i18n::Key::AboutVersion, &self.lang),
-            i18n::t(i18n::Key::AboutDescription, &self.lang),
-            i18n::t(i18n::Key::AboutCopyright, &self.lang),
-        ]
-        .join("\n");
-        let about_resp = fluent_egui::winui::TeachingTip::new(
-            "about",
-            i18n::t(i18n::Key::AboutTitle, &self.lang),
-            about_message,
-        )
-        .primary_text(i18n::t(i18n::Key::MenuItemRepo, &self.lang))
-        .close_text(i18n::t(i18n::Key::BtnClose, &self.lang))
-        .show(ctx, about_theme, self.show_about);
-        if about_resp.close_clicked {
-            self.show_about = false;
-        }
-        if about_resp.primary_clicked {
-            open_repo_url();
-        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // 字体表在帧边界才落地，首帧渲染会因缺图标字体而 panic（见 logic 内注释）
-        if !self.icon_fonts_ready {
-            return;
-        }
-        // Panel 体系下渲染函数只拿到 Ui，但 preset 启动通知与间距可视化仍需
-        // Context（取输入时间 / 发视口命令）。Context 内部是 Arc，克隆代价可忽略。
         let ctx = ui.ctx().clone();
+        let now = ctx.input(|i| i.time);
+        let pal = Palette::from_config(self.settings.dark_mode, &self.settings.accent_color);
+        let telemetry_snap = self.telemetry.snapshot();
 
-        // Panel 的嵌套顺序即"由外到内"：先加的占外层。
-        // 因此顶栏最先（顶部通栏），侧边栏次之（顶栏下方左侧），CentralPanel 收尾填剩余。
-        self.render_top_bar(ui);
-        self.render_sidebar(ui);
-
-        // ★ CentralPanel 显式设置 fill 为 window_fill（而非默认的 panel_fill）
-        // 这样主内容区背景比侧边栏/卡片更深，形成 HTML 的三层层次：
-        //   深色: content=#202020 < sidebar+card=#2B2B2B
-        //   浅色: content=#F3F3F3 < sidebar+card=#FFFFFF
-        let content_fill = if self.settings.dark_mode {
-            Color32::from_rgb(32, 32, 32) // #202020 WinUI3 app_bg
-        } else {
-            Color32::from_rgb(243, 243, 243) // #F3F3F3 WinUI3 app_bg
-        };
         egui::CentralPanel::default()
-            // 让内容区中的所有子框与内容边缘保留统一的呼吸空间。
-            // 32px 与新版设计稿中卡片左右的留白一致。
-            .frame(egui::Frame::default().fill(content_fill))
+            .frame(egui::Frame::NONE.fill(egui::Color32::TRANSPARENT))
             .show(ui, |ui| {
-                if matches!(self.nav, NavSection::Params) {
-                    egui::Frame::default()
-                        .inner_margin(egui::Margin::symmetric(32_i8, 0_i8))
-                        .show(ui, |ui| params_panel::render_search_bar(ui, &self.lang));
-                }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    egui::Frame::default()
-                        .inner_margin(egui::Margin::symmetric(32_i8, 0_i8))
-                        .show(ui, |ui| match self.nav {
-                            NavSection::Server => server_panel::ui(
-                                ui,
+                let full = ui.max_rect();
+                ui.set_clip_rect(full);
+                let h = full.height();
+                const TRANSITION_SECS: f64 = 0.42;
+
+                let elapsed = (now - self.shell.transition_started_at).max(0.0);
+                let raw_p = (elapsed / TRANSITION_SECS).clamp(0.0, 1.0) as f32;
+                let eased = CubicBezier::EASE.eval(raw_p);
+
+                let transitioning =
+                    self.shell.transition_kind != TransitionKind::None && raw_p < 1.0;
+
+                if transitioning {
+                    ctx.request_repaint();
+                    let kind = self.shell.transition_kind;
+                    match kind {
+                        TransitionKind::EnterLaunchFromBottom => {
+                            let mut wb_ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
+                            wb_ui.set_clip_rect(full);
+                            self.render_workbench_panel(&mut wb_ui, &pal, &telemetry_snap);
+                            ui.painter().rect_filled(
+                                full,
+                                egui::CornerRadius::same(16),
+                                egui::Color32::from_rgba_unmultiplied(
+                                    10,
+                                    10,
+                                    12,
+                                    (eased * 130.0) as u8,
+                                ),
+                            );
+
+                            let launch_rect = full.translate(egui::vec2(0.0, (1.0 - eased) * h));
+                            let mut l_ui =
+                                ui.new_child(egui::UiBuilder::new().max_rect(launch_rect));
+                            l_ui.set_clip_rect(full);
+                            draw_launch_screen(
+                                &mut l_ui,
                                 &mut self.settings,
-                                &self.settings_manager,
-                                &self.lang,
-                                &self.server_manager,
-                                &self.downloader,
-                                &mut self.check_update,
-                            ),
-                            NavSection::Rpc => rpc_panel::ui(
-                                ui,
-                                &mut self.settings,
-                                &self.settings_manager,
-                                &self.lang,
-                                &self.rpc_manager,
-                            ),
-                            NavSection::Model => {
-                                model_panel::ui(ui, &mut self.settings, &self.lang)
-                            }
-                            NavSection::Params => {
-                                params_panel::ui(ui, &mut self.settings, &self.lang)
-                            }
-                            NavSection::Mcp => mcp_panel::ui(ui, &mut self.settings, &self.lang),
-                            NavSection::Log => log_panel::ui(
-                                ui,
-                                &mut self.settings,
+                                &mut self.shell,
                                 &mut self.server_manager,
-                                &self.lang,
-                            ),
-                            NavSection::RpcLog => log_panel::rpc_ui(
-                                ui,
-                                &mut self.settings,
                                 &mut self.rpc_manager,
-                                &self.lang,
-                            ),
-                            NavSection::Commands => launch_commands_panel::ui(
-                                ui,
-                                &self.server_manager,
-                                &self.rpc_manager,
-                                &self.lang,
-                                crate::theme::accent_color(&self.settings.accent_color),
-                            ),
-                            NavSection::Presets => {
-                                match presets_panel::ui(
-                                    ui,
-                                    &mut self.settings,
-                                    &self.lang,
-                                    &mut self.preset_share,
-                                    &mut self.preset_config,
-                                    &self.rpc_manager,
-                                    &self.server_manager,
-                                    &self.preset_start_notice,
-                                ) {
-                                    crate::ui::presets_panel::PresetPanelRequest::None => {}
-                                    crate::ui::presets_panel::PresetPanelRequest::StartServer => {
-                                        // engine 幂等：已运行时 start() 直接返回，不弹"启动成功"
-                                        let was_running = self.server_manager.is_running();
-                                        self.server_manager.start(&self.settings);
-                                        // 路径缺失等校验失败会同步置 Error → 立即通知；
-                                        // 否则进入监听，等状态机到 Running/Error 再通知
-                                        if let ServerState::Error(e) = self.server_manager.state() {
-                                            let now = ctx.input(|i| i.time);
-                                            self.preset_start_notice =
-                                                Some((false, e.text(&self.lang), now + 6.0));
-                                        } else if !was_running {
-                                            self.preset_start_watch = Some(true);
-                                        }
-                                    }
-                                    crate::ui::presets_panel::PresetPanelRequest::StartRpc => {
-                                        let was_running = self.rpc_manager.is_running();
-                                        self.rpc_manager.start(&self.settings);
-                                        if let RpcState::Error(e) = self.rpc_manager.state() {
-                                            let now = ctx.input(|i| i.time);
-                                            self.preset_start_notice =
-                                                Some((false, e.text(&self.lang), now + 6.0));
-                                        } else if !was_running {
-                                            self.preset_start_watch = Some(false);
-                                        }
-                                    }
-                                    crate::ui::presets_panel::PresetPanelRequest::OpenConfig(i) => {
-                                        // 打开配置窗口：快照设置并应用该预设参数到草稿
-                                        let preset = self.settings.presets[i].clone();
-                                        self.preset_config.open_for(&preset, self.settings.clone());
-                                    }
-                                }
-                            }
-                            NavSection::Build => build_panel::ui(
-                                ui,
+                                &mut self.lang,
+                                &pal,
+                                &mut self.icons,
+                                &mut open_web_client_url,
+                            );
+                        }
+                        TransitionKind::ExitLaunchToSetupDown => {
+                            let mut wb_ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
+                            wb_ui.set_clip_rect(full);
+                            self.render_workbench_panel(&mut wb_ui, &pal, &telemetry_snap);
+
+                            let launch_rect = full.translate(egui::vec2(0.0, eased * h));
+                            let mut l_ui =
+                                ui.new_child(egui::UiBuilder::new().max_rect(launch_rect));
+                            l_ui.set_clip_rect(full);
+                            draw_launch_screen(
+                                &mut l_ui,
                                 &mut self.settings,
-                                &self.lang,
-                                &self.env_check,
-                                &self.clone_handle,
-                                &self.build_handle,
-                            ),
-                            NavSection::BuildLog => log_panel::build_ui(
-                                ui,
+                                &mut self.shell,
+                                &mut self.server_manager,
+                                &mut self.rpc_manager,
+                                &mut self.lang,
+                                &pal,
+                                &mut self.icons,
+                                &mut open_web_client_url,
+                            );
+                        }
+                        TransitionKind::ExitLaunchToLogsUp => {
+                            let wb_rect = full.translate(egui::vec2(0.0, (1.0 - eased) * h));
+                            let mut wb_ui = ui.new_child(egui::UiBuilder::new().max_rect(wb_rect));
+                            wb_ui.set_clip_rect(full);
+                            self.render_workbench_panel(&mut wb_ui, &pal, &telemetry_snap);
+
+                            let l_rect = full.translate(egui::vec2(0.0, -eased * h));
+                            let mut l_ui = ui.new_child(egui::UiBuilder::new().max_rect(l_rect));
+                            l_ui.set_clip_rect(full);
+                            draw_launch_screen(
+                                &mut l_ui,
                                 &mut self.settings,
-                                &mut self.build_handle,
-                                &self.lang,
-                            ),
-                            NavSection::Settings => settings_panel::ui(
-                                ui,
-                                &mut self.settings,
-                                &self.settings_manager,
-                                &self.lang,
-                                &self.server_manager,
-                                &mut self.show_about,
-                                &mut self.debug_mode,
-                                &self.updater,
-                            ),
-                        });
-                });
+                                &mut self.shell,
+                                &mut self.server_manager,
+                                &mut self.rpc_manager,
+                                &mut self.lang,
+                                &pal,
+                                &mut self.icons,
+                                &mut open_web_client_url,
+                            );
+                        }
+                        TransitionKind::None => {}
+                    }
+                } else {
+                    self.shell.transition_kind = TransitionKind::None;
+                    match self.shell.screen {
+                        ScreenMode::Launch => draw_launch_screen(
+                            ui,
+                            &mut self.settings,
+                            &mut self.shell,
+                            &mut self.server_manager,
+                            &mut self.rpc_manager,
+                            &mut self.lang,
+                            &pal,
+                            &mut self.icons,
+                            &mut open_web_client_url,
+                        ),
+                        ScreenMode::Workbench => {
+                            self.render_workbench_panel(ui, &pal, &telemetry_snap);
+                        }
+                    }
+                }
             });
 
         // 环境检测完成后落盘（与当前所在页面无关）；仅在结果变化时写入，避免每帧写盘
@@ -919,13 +520,23 @@ impl eframe::App for LlamaLauncherApp {
             }
         }
 
-        // 实时保存：开启时检测设置变更并即时落盘，防止崩溃丢失参数
+        // 实时保存：开启时按 350ms 节流检测变更（复用字节缓冲，稳态帧零堆分配）
         if self.settings.realtime_save {
-            let current = serde_json::to_string(&self.settings).unwrap_or_default();
-            if current != self.last_saved_snapshot {
-                match self.settings_manager.save(&self.settings) {
-                    Ok(()) => self.last_saved_snapshot = current,
-                    Err(e) => log::error!("实时保存配置失败: {}", e),
+            let now = ctx.input(|i| i.time);
+            if now - self.last_realtime_check_at >= 0.35 {
+                self.last_realtime_check_at = now;
+                self.realtime_save_buf.clear();
+                if serde_json::to_writer(&mut self.realtime_save_buf, &self.settings).is_ok()
+                    && self.realtime_save_buf != self.last_saved_snapshot
+                {
+                    match self.settings_manager.save(&self.settings) {
+                        Ok(()) => {
+                            self.last_saved_snapshot.clear();
+                            self.last_saved_snapshot
+                                .extend_from_slice(&self.realtime_save_buf);
+                        }
+                        Err(e) => log::error!("实时保存配置失败: {}", e),
+                    }
                 }
             }
         }
@@ -936,10 +547,41 @@ impl eframe::App for LlamaLauncherApp {
         }
     }
 
-    /// 透明窗口依赖全透明清屏色才能透出 Mica 材质；egui 0.35 的默认实现是
-    /// 不透明深灰 from_rgba_unmultiplied(12, 12, 12, 180)，不覆盖则材质不可见。
+/// 透明窗口依赖全透明清屏色，避免无边框 16px 圆角外缘透出不透明边角。
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
+    }
+}
+
+impl LlamaLauncherApp {
+    fn render_workbench_panel(
+        &mut self,
+        ui: &mut egui::Ui,
+        pal: &Palette,
+        telemetry_snap: &crate::telemetry::TelemetrySnapshot,
+    ) {
+        let mut wc = WorkbenchContext {
+            settings: &mut self.settings,
+            settings_manager: &self.settings_manager,
+            shell: &mut self.shell,
+            server_manager: &mut self.server_manager,
+            rpc_manager: &mut self.rpc_manager,
+            telemetry: telemetry_snap,
+            downloader: &self.downloader,
+            check_update: &mut self.check_update,
+            updater: &self.updater,
+            env_check: &self.env_check,
+            clone_handle: &self.clone_handle,
+            build_handle: &mut self.build_handle,
+            share: &mut self.preset_share,
+            config: &mut self.preset_config,
+            notice: &mut self.preset_start_notice,
+            lang: &mut self.lang,
+            show_about: &mut self.show_about,
+            debug_mode: &mut self.debug_mode,
+            icons: &mut self.icons,
+        };
+        draw_workbench(ui, &mut wc, pal);
     }
 }
 
@@ -1004,20 +646,6 @@ fn sync_native_window_theme(dark: bool, frame: &eframe::Frame) {
 
 #[cfg(not(target_os = "windows"))]
 fn sync_native_window_theme(_dark: bool, _frame: &eframe::Frame) {}
-
-/// 从 exe 同级及向上若干级目录查找 llama-cpp-launcher.png 并解码为纹理
-fn load_logo_texture(ctx: &egui::Context) -> Option<egui::TextureHandle> {
-    let bytes = include_bytes!("../assets/llama.ico");
-    let img = image::load_from_memory(bytes).ok()?;
-    let img = img.to_rgba8();
-    let size = [img.width() as usize, img.height() as usize];
-    let pixels = img.into_raw();
-    Some(ctx.load_texture(
-        "llama_logo",
-        egui::ColorImage::from_rgba_unmultiplied(size, &pixels),
-        egui::TextureOptions::NEAREST,
-    ))
-}
 
 // Windows 开机自启动注册表操作函数
 #[cfg(target_os = "windows")]
@@ -1230,4 +858,56 @@ pub(crate) fn open_repo_url() {
     use std::process::Command;
     let url = "https://github.com/yihuishou/llama.cpp-launcher";
     let _ = Command::new("xdg-open").arg(url).spawn();
+}
+
+/// 零子进程查询系统深/浅色主题偏好（Windows 直读 `AppsUseLightTheme`，其余平台回退 egui system_theme）
+fn detect_system_dark(ctx: &egui::Context) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::{c_void, OsStr};
+        use std::os::windows::ffi::OsStrExt;
+        const HKEY_CURRENT_USER: isize = (0x8000_0001_u32 as i32) as isize;
+        const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
+
+        #[link(name = "advapi32", kind = "dylib")]
+        extern "system" {
+            fn RegGetValueW(
+                hkey: isize,
+                lp_sub_key: *const u16,
+                lp_value: *const u16,
+                dw_flags: u32,
+                pdw_type: *mut u32,
+                pv_data: *mut c_void,
+                pcb_data: *mut u32,
+            ) -> i32;
+        }
+
+        let subkey: Vec<u16> = OsStr::new(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        )
+        .encode_wide()
+        .chain(Some(0))
+        .collect();
+        let val_name: Vec<u16> = OsStr::new("AppsUseLightTheme")
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let mut data: u32 = 1;
+        let mut size: u32 = std::mem::size_of::<u32>() as u32;
+        let rc = unsafe {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                val_name.as_ptr(),
+                RRF_RT_REG_DWORD,
+                std::ptr::null_mut(),
+                (&mut data as *mut u32).cast::<c_void>(),
+                &mut size,
+            )
+        };
+        if rc == 0 {
+            return data == 0;
+        }
+    }
+    ctx.input(|i| i.raw.system_theme) == Some(egui::Theme::Dark)
 }

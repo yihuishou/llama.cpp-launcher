@@ -488,14 +488,23 @@ struct ReleaseInfo {
     assets: Vec<Asset>,
 }
 
-/// GitHub API 基址（官方直连）
-fn api_base(_variant: &DownloadVariant, llama_branch: &str) -> &'static str {
+/// GitHub API 基址（官方直连；所有分支查询统一复用，避免多处硬编码漂移）
+fn api_base_for_branch(llama_branch: &str) -> &'static str {
     if llama_branch == "lemonade_rocm" {
         "https://api.github.com/repos/lemonade-sdk/llamacpp-rocm"
     } else if llama_branch == "turboquant" {
         "https://api.github.com/repos/AtomicBot-ai/atomic-llama-cpp-turboquant"
     } else {
         "https://api.github.com/repos/ggml-org/llama.cpp"
+    }
+}
+
+/// GitHub API 基址（官方直连）
+fn api_base(variant: &DownloadVariant, llama_branch: &str) -> &'static str {
+    if variant.is_rocm_lemonade() {
+        api_base_for_branch("lemonade_rocm")
+    } else {
+        api_base_for_branch(llama_branch)
     }
 }
 
@@ -524,11 +533,9 @@ fn fetch_release_by_tag(
     llama_branch: &str,
 ) -> Result<ReleaseInfo, String> {
     let variant_base = if is_rocm {
-        "https://api.github.com/repos/lemonade-sdk/llamacpp-rocm"
-    } else if llama_branch == "turboquant" {
-        "https://api.github.com/repos/Turbo-Quant/llama.cpp"
+        api_base_for_branch("lemonade_rocm")
     } else {
-        "https://api.github.com/repos/ggml-org/llama.cpp"
+        api_base_for_branch(llama_branch)
     };
     let official_url = format!("{}/releases/tags/{}", variant_base, tag);
     let mirror = mirror_url(&official_url);
@@ -716,95 +723,31 @@ fn run_download(
     })?;
 
     // 3) 流式下载（partial 文件 + rename 原子落盘）；官方/镜像两源依次尝试
-    set_running(status, Phase::Downloading, 0, Some(asset.size));
     let llama_dir = base_dir.join("llama");
     // 清理 llama 目录（避免旧版本文件干扰新版本解压）
     if llama_dir.exists() {
         fs::remove_dir_all(&llama_dir).map_err(|e| format!("清理 llama 目录失败: {}", e))?;
     }
     fs::create_dir_all(&llama_dir).map_err(|e| format!("create dir failed: {}", e))?;
-    let partial = llama_dir.join(format!(".partial.{}", asset.name));
-    // 构造官方与镜像两组下载 URL
-    let official_url = asset.browser_download_url.clone();
-    let mirror = match official_url.strip_prefix("https://github.com") {
-        Some(rest) => format!("{}{}", DOWNLOAD_MIRROR_BASE, rest),
-        None => official_url.clone(),
-    };
     // 智能镜像：根据地理位置决定下载优先级
     let mirror_first = crate::geo::should_use_mirror_first();
     log::info!(
-        "[download] 智能镜像选择: 地理位置检测 = {}",
-        if mirror_first {
-            "中国大陆"
-        } else {
-            "其他地区"
-        }
+        "[download] 智能镜像选择: 地理位置检测 = {} ({})",
+        if mirror_first { "中国大陆" } else { "其他地区" },
+        if mirror_first { "镜像源 → 官方源" } else { "官方源 → 镜像源" }
     );
-    log::info!(
-        "[download] 下载优先级: {}",
-        if mirror_first {
-            "镜像源 → 官方源"
-        } else {
-            "官方源 → 镜像源"
-        }
-    );
-    // 根据地理位置决定下载顺序
-    let urls = if mirror_first {
-        [mirror, official_url]
-    } else {
-        [official_url, mirror]
+    let archive_path = match download_asset_with_fallback(
+        asset,
+        &llama_dir,
+        "主程序",
+        mirror_first,
+        cancel,
+        status,
+    ) {
+        Ok(p) => p,
+        Err(DlError::Cancelled) => return Err("download cancelled".to_string()),
+        Err(DlError::Failed(_)) => return Err(ERR_NETWORK.to_string()),
     };
-    let mut last_err = String::new();
-    for (i, url) in urls.iter().enumerate() {
-        if cancel.load(Ordering::SeqCst) {
-            let _ = fs::remove_file(&partial);
-            return Err("download cancelled".to_string());
-        }
-        let _ = fs::remove_file(&partial); // 上一源失败的残留
-        let source = if (i == 0 && mirror_first) || (i == 1 && !mirror_first) {
-            "镜像源"
-        } else {
-            "官方源"
-        };
-        log::info!("[download] 尝试{}: {}", source, url);
-        match download_to_file(url, &partial, cancel, status) {
-            Ok(()) => {
-                // 下载完整性校验：实际字节应与资产声明一致
-                let actual_size = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
-                if actual_size != asset.size {
-                    last_err = format!(
-                        "incomplete download: expected {} bytes, got {}",
-                        asset.size, actual_size
-                    );
-                    continue; // 数据不完整，尝试下一个源
-                }
-                log::info!("[download] ✓ 下载成功: {}", url);
-                last_err.clear();
-                break;
-            }
-            Err(DlError::Cancelled) => {
-                let _ = fs::remove_file(&partial);
-                return Err("download cancelled".to_string());
-            }
-            Err(DlError::Failed(e)) => {
-                log::warn!("[download] ✗ {} 失败: {}", source, e);
-                last_err = e;
-                continue; // 该源失败，尝试下一个
-            }
-        }
-    }
-    if !last_err.is_empty() {
-        let _ = fs::remove_file(&partial);
-        return Err(ERR_NETWORK.to_string());
-    }
-    // 下载完成后再次检查取消（防最后一 chunk 后取消）
-    if cancel.load(Ordering::SeqCst) {
-        let _ = fs::remove_file(&partial);
-        return Err("download cancelled".to_string());
-    }
-    let archive_path = llama_dir.join(&asset.name);
-    fs::rename(&partial, &archive_path)
-        .map_err(|e| format!("rename partial file failed: {}", e))?;
 
     // 4) 按扩展名解压到 llama_dir
     set_running(status, Phase::Extracting, 0, None);
@@ -819,70 +762,25 @@ fn run_download(
     if download_cuda_lib && cfg!(target_os = "windows") {
         if let Some(cudart_asset) = pick_cudart_asset(&release.assets, &variant) {
             log::info!("[download] 下载 CUDA runtime 库: {}", cudart_asset.name);
-            set_running(status, Phase::Downloading, 0, Some(cudart_asset.size));
-            let cudart_partial = llama_dir.join(format!(".partial.{}", cudart_asset.name));
-            let cudart_official = cudart_asset.browser_download_url.clone();
-            let cudart_mirror = match cudart_official.strip_prefix("https://github.com") {
-                Some(rest) => format!("{}{}", DOWNLOAD_MIRROR_BASE, rest),
-                None => cudart_official.clone(),
-            };
-            let cudart_urls = if mirror_first {
-                [cudart_mirror, cudart_official]
-            } else {
-                [cudart_official, cudart_mirror]
-            };
-            let mut cudart_err = String::new();
-            for (i, url) in cudart_urls.iter().enumerate() {
-                if cancel.load(Ordering::SeqCst) {
-                    let _ = fs::remove_file(&cudart_partial);
-                    return Err("download cancelled".to_string());
-                }
-                let _ = fs::remove_file(&cudart_partial);
-                let source = if (i == 0 && mirror_first) || (i == 1 && !mirror_first) {
-                    "镜像源"
-                } else {
-                    "官方源"
-                };
-                log::info!("[download] CUDA 库 尝试{}: {}", source, url);
-                match download_to_file(url, &cudart_partial, cancel, status) {
-                    Ok(()) => {
-                        let actual_size =
-                            fs::metadata(&cudart_partial).map(|m| m.len()).unwrap_or(0);
-                        if actual_size != cudart_asset.size {
-                            cudart_err = format!(
-                                "incomplete cudart download: expected {} bytes, got {}",
-                                cudart_asset.size, actual_size
-                            );
-                            continue;
-                        }
-                        log::info!("[download] ✓ CUDA runtime 库下载成功: {}", url);
-                        cudart_err.clear();
-                        break;
+            match download_asset_with_fallback(
+                cudart_asset,
+                &llama_dir,
+                "CUDA 库",
+                mirror_first,
+                cancel,
+                status,
+            ) {
+                Ok(cudart_archive) => {
+                    if cudart_asset.name.ends_with(".zip") {
+                        extract_zip(&cudart_archive, &llama_dir)
+                            .map_err(|e| format!("extract cudart zip failed: {}", e))?;
                     }
-                    Err(DlError::Cancelled) => {
-                        let _ = fs::remove_file(&cudart_partial);
-                        return Err("download cancelled".to_string());
-                    }
-                    Err(DlError::Failed(e)) => {
-                        log::warn!("[download] ✗ CUDA 库 {} 失败: {}", source, e);
-                        cudart_err = e;
-                        continue;
-                    }
+                    let _ = fs::remove_file(&cudart_archive);
                 }
-            }
-            if !cudart_err.is_empty() {
-                let _ = fs::remove_file(&cudart_partial);
-                log::warn!("[download] CUDA runtime 库下载失败: {}", cudart_err);
-            } else {
-                // 解压 CUDA runtime 库
-                let cudart_archive = llama_dir.join(&cudart_asset.name);
-                fs::rename(&cudart_partial, &cudart_archive)
-                    .map_err(|e| format!("rename cudart partial failed: {}", e))?;
-                if cudart_asset.name.ends_with(".zip") {
-                    extract_zip(&cudart_archive, &llama_dir)
-                        .map_err(|e| format!("extract cudart zip failed: {}", e))?;
+                Err(DlError::Cancelled) => return Err("download cancelled".to_string()),
+                Err(DlError::Failed(e)) => {
+                    log::warn!("[download] CUDA runtime 库下载失败: {}", e);
                 }
-                let _ = fs::remove_file(&cudart_archive);
             }
         }
     }
@@ -950,6 +848,79 @@ fn run_download(
 enum DlError {
     Cancelled,
     Failed(String),
+}
+
+/// 官方/镜像双源回退下载单个资产，写入 `.partial.<name>` 后校验字节数并原子改名为正式文件名
+fn download_asset_with_fallback(
+    asset: &Asset,
+    dest_dir: &Path,
+    label: &str,
+    mirror_first: bool,
+    cancel: &AtomicBool,
+    status: &Arc<Mutex<DownloadStatus>>,
+) -> Result<PathBuf, DlError> {
+    set_running(status, Phase::Downloading, 0, Some(asset.size));
+    let partial = dest_dir.join(format!(".partial.{}", asset.name));
+    let official = asset.browser_download_url.clone();
+    let mirror = match official.strip_prefix("https://github.com") {
+        Some(rest) => format!("{}{}", DOWNLOAD_MIRROR_BASE, rest),
+        None => official.clone(),
+    };
+    let urls = if mirror_first {
+        [mirror, official]
+    } else {
+        [official, mirror]
+    };
+
+    let mut last_err = String::new();
+    for (i, url) in urls.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            let _ = fs::remove_file(&partial);
+            return Err(DlError::Cancelled);
+        }
+        let _ = fs::remove_file(&partial);
+        let source = if (i == 0 && mirror_first) || (i == 1 && !mirror_first) {
+            "镜像源"
+        } else {
+            "官方源"
+        };
+        log::info!("[download] {} 尝试{}: {}", label, source, url);
+        match download_to_file(url, &partial, cancel, status) {
+            Ok(()) => {
+                let actual_size = fs::metadata(&partial).map(|m| m.len()).unwrap_or(0);
+                if actual_size != asset.size {
+                    last_err = format!(
+                        "incomplete download: expected {} bytes, got {}",
+                        asset.size, actual_size
+                    );
+                    continue;
+                }
+                log::info!("[download] ✓ {} 下载成功: {}", label, url);
+                last_err.clear();
+                break;
+            }
+            Err(DlError::Cancelled) => {
+                let _ = fs::remove_file(&partial);
+                return Err(DlError::Cancelled);
+            }
+            Err(DlError::Failed(e)) => {
+                log::warn!("[download] ✗ {} {} 失败: {}", label, source, e);
+                last_err = e;
+            }
+        }
+    }
+    if !last_err.is_empty() {
+        let _ = fs::remove_file(&partial);
+        return Err(DlError::Failed(last_err));
+    }
+    if cancel.load(Ordering::SeqCst) {
+        let _ = fs::remove_file(&partial);
+        return Err(DlError::Cancelled);
+    }
+    let final_path = dest_dir.join(&asset.name);
+    fs::rename(&partial, &final_path)
+        .map_err(|e| DlError::Failed(format!("rename partial file failed: {}", e)))?;
+    Ok(final_path)
 }
 
 /// 流式下载到文件（net::CHUNK_SIZE 字节/chunk；每 chunk 更新进度 + 检查取消）
@@ -1579,5 +1550,12 @@ mod tests {
         // 测试 Linux ROCm 10 变体扩展名（tar.gz 格式）
         let variant_rocm10 = DownloadVariant::LinuxRocm10;
         assert_eq!(variant_rocm10.extension(), ".tar.gz");
+    }
+
+    #[test]
+    fn test_api_base_for_branch_consistency() {
+        assert!(api_base_for_branch("turboquant").contains("AtomicBot-ai/atomic-llama-cpp-turboquant"));
+        assert!(api_base_for_branch("lemonade_rocm").contains("lemonade-sdk/llamacpp-rocm"));
+        assert!(api_base_for_branch("main").contains("ggml-org/llama.cpp"));
     }
 }

@@ -17,7 +17,7 @@
 use crate::config::settings::{AppSettings, GpuLayersMode, Preset};
 use crate::i18n;
 use crate::ui::widgets;
-use fluent_egui::winui;
+use crate::theme::Palette;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -815,6 +815,9 @@ fn base64url_decode(s: &str) -> Option<Vec<u8>> {
         .bytes()
         .filter(|c| c.is_ascii_alphanumeric() || *c == b'-' || *c == b'_')
         .collect();
+    if filtered.len() % 4 == 1 {
+        return None;
+    }
     let mut out = Vec::with_capacity(filtered.len() * 3 / 4);
     for chunk in filtered.chunks(4) {
         let mut i = 0u32;
@@ -834,10 +837,13 @@ fn base64url_decode(s: &str) -> Option<Vec<u8>> {
 
 // ─────────────── 编码 / 解码 ───────────────
 
-/// 分享码格式版本前缀（格式变更时升级 LCP2/LCP3…，旧码永久可解析）
-const SHARE_PREFIX: &str = "LCP1-";
+/// 分享码格式版本前缀：LCP2 为全量预设（含全部 llama.cpp 新参数），LCP1 为旧版白名单兼容解析
+const SHARE_PREFIX_V1: &str = "LCP1-";
+const SHARE_PREFIX_V2: &str = "LCP2-";
 /// 分享码长度上限（防滥用；远大于正常长度）
 const SHARE_CODE_MAX: usize = 64 * 1024;
+/// gzip 解压后 JSON 体积上限（1 MiB，防压缩炸弹）
+const MAX_DECOMPRESSED_JSON: u64 = 1024 * 1024;
 
 /// 分享载荷（编码时的顶层结构）
 #[derive(Serialize, Deserialize)]
@@ -912,9 +918,9 @@ pub struct ShareMcpDecl {
     args: Vec<String>,
 }
 
-/// 生成依赖声明：扫描启用的 MCP server 与非空的自包含内容字段
-fn build_decl(settings: &AppSettings) -> ShareDecl {
-    let mcp = if settings.mcp_enabled {
+/// 生成依赖声明：扫描启用的 MCP server 与所分享预设（及当前设置）的自包含内容字段
+fn build_decl_for_items(items: &[(&str, &Preset)], settings: &AppSettings) -> ShareDecl {
+    let mcp = if settings.mcp_enabled || items.iter().any(|(_, p)| p.mcp_enabled) {
         parse_mcp_servers(&settings.mcp_config_json)
             .into_iter()
             .filter(|(name, _, _)| {
@@ -923,6 +929,9 @@ fn build_decl(settings: &AppSettings) -> ShareDecl {
                     .get(name)
                     .copied()
                     .unwrap_or(false)
+                    || items
+                        .iter()
+                        .any(|(_, p)| p.mcp_server_states.get(name).copied().unwrap_or(false))
             })
             .map(|(name, command, args)| ShareMcpDecl {
                 name,
@@ -933,30 +942,44 @@ fn build_decl(settings: &AppSettings) -> ShareDecl {
     } else {
         Vec::new()
     };
+    let has_template = (!items.is_empty()
+        && items
+            .iter()
+            .any(|(_, p)| p.enable_jinja && !p.chat_template.trim().is_empty()))
+        || (items.is_empty() && settings.enable_jinja && !settings.chat_template.trim().is_empty());
+    let has_grammar = (!items.is_empty()
+        && items.iter().any(|(_, p)| !p.grammar.trim().is_empty()))
+        || (items.is_empty() && !settings.grammar.trim().is_empty());
+    let has_schema = (!items.is_empty()
+        && items.iter().any(|(_, p)| !p.json_schema.trim().is_empty()))
+        || (items.is_empty() && !settings.json_schema.trim().is_empty());
+
     ShareDecl {
         mcp,
-        has_template: settings.enable_jinja && !settings.chat_template.trim().is_empty(),
-        has_grammar: !settings.grammar.trim().is_empty(),
-        has_schema: !settings.json_schema.trim().is_empty(),
+        has_template,
+        has_grammar,
+        has_schema,
         model_required: true,
         server_required: true,
     }
 }
 
-/// 生成分享码：剥离与默认导出相同的字段 → gzip → Base64URL → LCP1- 前缀。
-/// 同时扫描 AppSettings 生成"依赖声明"（MCP 工具等需本机配置的内容）。
+/// 生成分享码（LCP2 全量预设算法）：
+/// 1. 使用 Preset::sanitized_for_share() 保留全量 llama.cpp / KVMem / RPC / ROCm / 采样 / 色标等配置，仅脱敏本机模型路径；
+/// 2. 与 Preset::default().sanitized_for_share() 做字段级差分剥离默认值；
+/// 3. gzip(best) → Base64URL → LCP2- 前缀。
 fn encode_share_code(
     items: &[(&str, &Preset)],
     settings: &AppSettings,
 ) -> Result<(String, ShareDecl), String> {
-    let default_params = ParamsExport::from_settings(&AppSettings::default());
-    let default_v = serde_json::to_value(&default_params).map_err(|e| e.to_string())?;
+    let default_preset = Preset::default().sanitized_for_share();
+    let default_v = serde_json::to_value(&default_preset).map_err(|e| e.to_string())?;
 
     let mut list = Vec::with_capacity(items.len());
     for (name, preset) in items {
-        let params = ParamsExport::from_preset(preset);
-        let mut v = serde_json::to_value(&params).map_err(|e| e.to_string())?;
-        // 剥离与默认值相同的字段（典型用户只改少量参数 → 大幅缩短）
+        let sanitized = preset.sanitized_for_share();
+        let mut v = serde_json::to_value(&sanitized).map_err(|e| e.to_string())?;
+        // 剥离与默认值相同的字段（大幅缩短体积，并自动覆盖所有未来新增参数）
         if let (Some(obj), Some(def)) = (v.as_object_mut(), default_v.as_object()) {
             for (k, dv) in def {
                 if obj.get(k) == Some(dv) {
@@ -971,22 +994,22 @@ fn encode_share_code(
     }
 
     let payload = SharePayload {
-        lv: 1,
+        lv: 2,
         gen: env!("CARGO_PKG_VERSION").to_string(),
         presets: list,
-        decl: build_decl(settings),
+        decl: build_decl_for_items(items, settings),
     };
     let json = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
 
-    // gzip 压缩（flate2 已有依赖）
+    // gzip 最高压缩比压缩（flate2 已有依赖）
     use flate2::write::GzEncoder;
     use std::io::Write;
-    let mut enc = GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut enc = GzEncoder::new(Vec::new(), flate2::Compression::best());
     enc.write_all(&json).map_err(|e| e.to_string())?;
     let compressed = enc.finish().map_err(|e| e.to_string())?;
 
     Ok((
-        format!("{}{}", SHARE_PREFIX, base64url_encode(&compressed)),
+        format!("{}{}", SHARE_PREFIX_V2, base64url_encode(&compressed)),
         payload.decl,
     ))
 }
@@ -1018,10 +1041,31 @@ fn parse_mcp_servers(config_json: &str) -> Vec<(String, String, Vec<String>)> {
     out
 }
 
-/// 解析分享码：返回（生成版本，预设列表[名称/参数]）
-fn decode_share_code(
-    code: &str,
-) -> Result<(String, Vec<(String, ParamsExport)>, ShareDecl), String> {
+/// 解压并限制最大体积（防恶意压缩炸弹）
+fn decompress_gzip_bounded(compressed: &[u8]) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let gz = flate2::read::GzDecoder::new(compressed);
+    let mut json = Vec::new();
+    gz.take(MAX_DECOMPRESSED_JSON + 1)
+        .read_to_end(&mut json)
+        .map_err(|_| "bad-gzip".to_string())?;
+    if json.len() as u64 > MAX_DECOMPRESSED_JSON {
+        return Err("too-long".to_string());
+    }
+    Ok(json)
+}
+
+/// 将 JSON 对象按默认值补齐缺失字段
+fn fill_missing_defaults(pv: &mut serde_json::Value, default_v: &serde_json::Value) {
+    if let (Some(obj), Some(def)) = (pv.as_object_mut(), default_v.as_object()) {
+        for (k, dv) in def {
+            obj.entry(k.clone()).or_insert_with(|| dv.clone());
+        }
+    }
+}
+
+/// 解析分享码（兼容 LCP2 全量格式与 LCP1 旧版格式）：返回（生成版本，预设列表[名称/全量Preset]，依赖声明）
+fn decode_share_code(code: &str) -> Result<(String, Vec<(String, Preset)>, ShareDecl), String> {
     let trimmed = code.trim();
     if trimmed.is_empty() {
         return Err("empty".to_string());
@@ -1029,33 +1073,87 @@ fn decode_share_code(
     if trimmed.len() > SHARE_CODE_MAX {
         return Err("too-long".to_string());
     }
-    let body = trimmed
-        .strip_prefix(SHARE_PREFIX)
-        .ok_or_else(|| "bad-prefix".to_string())?;
+
+    let (expected_lv, body) = if let Some(b) = trimmed.strip_prefix(SHARE_PREFIX_V2) {
+        (2u8, b)
+    } else if let Some(b) = trimmed.strip_prefix(SHARE_PREFIX_V1) {
+        (1u8, b)
+    } else {
+        return Err("bad-prefix".to_string());
+    };
+
     let compressed = base64url_decode(body).ok_or_else(|| "bad-base64".to_string())?;
-    let mut gz = flate2::read::GzDecoder::new(&compressed[..]);
-    let mut json = Vec::new();
-    std::io::Read::read_to_end(&mut gz, &mut json).map_err(|_| "bad-gzip".to_string())?;
+    let json = decompress_gzip_bounded(&compressed)?;
     let payload: SharePayload =
         serde_json::from_slice(&json).map_err(|_| "bad-json".to_string())?;
-
-    // 补回被剥离的默认值字段（缺失键从默认导出补齐）后反序列化
-    let default_params = ParamsExport::from_settings(&AppSettings::default());
-    let default_v = serde_json::to_value(&default_params).map_err(|e| e.to_string())?;
+    if payload.lv != expected_lv {
+        return Err("bad-version".to_string());
+    }
 
     let mut items = Vec::with_capacity(payload.presets.len());
-    for item in payload.presets {
-        let mut pv = item.params;
-        if let (Some(obj), Some(def)) = (pv.as_object_mut(), default_v.as_object()) {
-            for (k, dv) in def {
-                obj.entry(k.clone()).or_insert(dv.clone());
-            }
+    if expected_lv == 2 {
+        let default_v = serde_json::to_value(Preset::default().sanitized_for_share())
+            .map_err(|e| e.to_string())?;
+        for item in payload.presets {
+            let mut pv = item.params;
+            fill_missing_defaults(&mut pv, &default_v);
+            let mut preset: Preset =
+                serde_json::from_value(pv).map_err(|_| "bad-params".to_string())?;
+            // 始终以本机脱敏规则兜底，防止恶意载荷注入他人绝对路径或元信息
+            preset = preset.sanitized_for_share();
+            preset.name = item.name.clone();
+            items.push((item.name, preset));
         }
-        let params: ParamsExport =
-            serde_json::from_value(pv).map_err(|_| "bad-params".to_string())?;
-        items.push((item.name, params));
+    } else {
+        // LCP1 兼容分支：旧版 ParamsExport 白名单
+        let default_params = ParamsExport::from_settings(&AppSettings::default());
+        let default_v = serde_json::to_value(&default_params).map_err(|e| e.to_string())?;
+        for item in payload.presets {
+            let mut pv = item.params;
+            fill_missing_defaults(&mut pv, &default_v);
+            let params: ParamsExport =
+                serde_json::from_value(pv).map_err(|_| "bad-params".to_string())?;
+            let preset = params.to_preset(item.name.clone());
+            items.push((item.name, preset));
+        }
     }
     Ok((payload.gen, items, payload.decl))
+}
+
+/// 导出当前配置为全量参数 JSON（不含本机模型路径；兼容导入与旧版 ParamsExport）
+pub fn export_params_json(settings: &AppSettings) -> Result<String, String> {
+    let preset = Preset::from_settings(settings, String::new()).sanitized_for_share();
+    serde_json::to_string_pretty(&preset).map_err(|e| e.to_string())
+}
+
+/// 从参数 JSON 导入（优先按全量 Preset 解析并保留本机模型路径；失败时回退兼容旧版 ParamsExport JSON）
+pub fn import_params_json(json: &str, settings: &mut AppSettings) -> Result<(), String> {
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(json) {
+        if val.is_object() {
+            // 新版导出含 load_mode / threads 等全量字段（或显式 host），旧版 ParamsExport 不含 host
+            let looks_like_full_preset = val.get("load_mode").is_some()
+                || val.get("host").is_some()
+                || val.get("threads").is_some();
+            if looks_like_full_preset {
+                let default_v = serde_json::to_value(Preset::default().sanitized_for_share())
+                    .map_err(|e| e.to_string())?;
+                fill_missing_defaults(&mut val, &default_v);
+                if let Ok(mut preset) = serde_json::from_value::<Preset>(val) {
+                    preset = preset.sanitized_for_share();
+                    // 保留当前本地已选的模型文件/目录路径，避免参数导入清零本地模型选择
+                    preset.model_path = settings.model_path.clone();
+                    preset.mmproj_path = settings.mmproj_path.clone();
+                    preset.dflash_path = settings.dflash_path.clone();
+                    preset.model_dir = settings.model_dir.clone();
+                    preset.apply_to(settings);
+                    return Ok(());
+                }
+            }
+        }
+    }
+    let legacy: ParamsExport = serde_json::from_str(json).map_err(|e| e.to_string())?;
+    legacy.apply_to(settings);
+    Ok(())
 }
 
 // ─────────────── 弹窗状态 ───────────────
@@ -1072,10 +1170,10 @@ pub struct PresetShareUi {
     pub share_code: String,
     /// 分享页：已复制提示
     pub copied: bool,
-    /// 引入页：粘贴的分享码文本
+    /// 引入页：粘贴分享码文本
     pub import_text: String,
-    /// 引入页：解析出的预设（名称 + 参数）
-    pub import_items: Option<Vec<(String, ParamsExport)>>,
+    /// 引入页：解析出的预设（名称 + 全量 Preset）
+    pub import_items: Option<Vec<(String, Preset)>>,
     /// 引入页：各预设勾选状态
     pub import_selected: Vec<bool>,
     /// 引入页：分享码生成版本与当前不同（警告）
@@ -1092,8 +1190,16 @@ pub struct PresetShareUi {
 impl PresetShareUi {
     /// 打开弹窗时重置瞬态状态（保留粘贴文本，避免误关丢内容）
     pub fn open(&mut self) {
+        self.open_tab(0);
+    }
+
+    pub fn open_import(&mut self) {
+        self.open_tab(1);
+    }
+
+    pub fn open_tab(&mut self, tab: usize) {
         self.open = true;
-        self.tab = 0;
+        self.tab = tab;
         self.share_selected.clear();
         self.share_code.clear();
         self.copied = false;
@@ -1109,7 +1215,7 @@ impl PresetShareUi {
 
 // ─────────────── 弹窗 UI ───────────────
 
-/// 分享/引入弹窗（WinUI3 模态对话框：固定 520 宽 / 最大 420 高，组件内自动夹到屏幕内）
+/// 分享/引入弹窗（3.0 Figma 模态对话框）
 pub fn share_window(
     ctx: &egui::Context,
     settings: &mut AppSettings,
@@ -1119,43 +1225,43 @@ pub fn share_window(
     if !share.open {
         return;
     }
-    let should_close = widgets::dialog(
+    let pal = Palette::from_config(settings.dark_mode, &settings.accent_color);
+    let should_close = widgets::figma_dialog(
         ctx,
         "preset_share_dialog",
         i18n::t(i18n::Key::ShareWindowTitle, lang),
-        520.0,
-        420.0,
+        540.0,
+        470.0,
+        &pal,
         |ui, avail_h| {
-            // 顶部标签页：组件库 SegmentedControl（WinUI 分段样式，整宽占满）
-            let tab_resp = ui.add(
-                winui::SegmentedControl::new(
-                    &mut share.tab,
-                    [
-                        i18n::t(i18n::Key::ShareTabShare, lang),
-                        i18n::t(i18n::Key::ShareTabImport, lang),
-                    ],
-                )
-                .width(ui.available_width()),
-            );
-            let sep_resp = ui.separator();
-            // 标签行+分隔线+间隙实测高度：引入页据此把粘贴框撑满剩余空间，不出现外层滚动条
-            let used_h = tab_resp.rect.height()
-                + sep_resp.rect.height()
-                + ui.spacing().item_spacing.y * 2.0
-                + 12.0;
-
+            let tabs = [
+                (i18n::t(i18n::Key::ShareTabShare, lang), share.tab == 0),
+                (i18n::t(i18n::Key::ShareTabImport, lang), share.tab == 1),
+            ];
+            if let Some(sel) = widgets::figma_chip_group(ui, egui::Id::new("share_tabs"), &tabs, &pal) {
+                share.tab = sel;
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(6.0);
             if share.tab == 0 {
-                render_share_tab(ui, settings, share, lang);
+                render_share_tab(ui, settings, share, &pal, lang);
             } else {
-                render_import_tab(ui, settings, share, lang, avail_h - used_h);
+                render_import_tab(ui, settings, share, &pal, lang, (avail_h - 54.0).max(160.0));
             }
         },
         |ui| {
             let mut close = false;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .add(winui::FluentButton::new(i18n::t(i18n::Key::BtnClose, lang)))
-                    .clicked()
+                if widgets::figma_auto_pill(
+                    ui,
+                    egui::Id::new("share_close"),
+                    i18n::t(i18n::Key::BtnClose, lang),
+                    false,
+                    true,
+                    &pal,
+                )
+                .clicked()
                 {
                     close = true;
                 }
@@ -1166,150 +1272,177 @@ pub fn share_window(
     share.open = !should_close;
 }
 
-/// 分享页：勾选本地预设 → 生成分享码 → 复制
+/// 分享页：勾选本地预设 → 生成 LCP2 分享码 → 复制
 fn render_share_tab(
     ui: &mut egui::Ui,
     settings: &mut AppSettings,
     share: &mut PresetShareUi,
+    pal: &Palette,
     lang: &i18n::Language,
 ) {
-    // 全选 / 全不选
     ui.horizontal(|ui| {
-        if ui
-            .add(winui::FluentButton::new(i18n::t(
-                i18n::Key::ShareSelectAll,
-                lang,
-            )))
-            .clicked()
+        if widgets::figma_auto_pill(
+            ui,
+            egui::Id::new("share_all"),
+            i18n::t(i18n::Key::ShareSelectAll, lang),
+            false,
+            true,
+            pal,
+        )
+        .clicked()
         {
             share.share_selected = settings.presets.iter().map(|p| p.name.clone()).collect();
         }
-        if ui
-            .add(winui::FluentButton::new(i18n::t(
-                i18n::Key::ShareSelectNone,
-                lang,
-            )))
-            .clicked()
+        if widgets::figma_auto_pill(
+            ui,
+            egui::Id::new("share_none"),
+            i18n::t(i18n::Key::ShareSelectNone, lang),
+            false,
+            true,
+            pal,
+        )
+        .clicked()
         {
             share.share_selected.clear();
         }
     });
-    // 预设选择子框：内容少时收缩到内容高，超出 160px 内部滚动（避免大段留白）
+    ui.add_space(6.0);
     egui::ScrollArea::vertical()
         .id_salt("share_preset_list")
-        .max_height(160.0)
+        .max_height(148.0)
         .show(ui, |ui| {
-            for preset in &settings.presets {
+            for (idx, preset) in settings.presets.iter().enumerate() {
                 let mut checked = share.share_selected.contains(&preset.name);
-                if ui
-                    .add(winui::FluentCheckBox::new(&mut checked, &preset.name))
-                    .changed()
-                {
+                if widgets::figma_toggle_row(
+                    ui,
+                    egui::Id::new(("share_item", idx)),
+                    &mut checked,
+                    &preset.name,
+                    None,
+                    pal,
+                ) {
                     if checked && !share.share_selected.contains(&preset.name) {
                         share.share_selected.push(preset.name.clone());
                     } else if !checked {
                         share.share_selected.retain(|n| n != &preset.name);
                     }
                 }
+                ui.add_space(4.0);
             }
         });
 
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if widgets::accent_button(
-            ui,
-            i18n::t(i18n::Key::ShareGenBtn, lang),
-            !share.share_selected.is_empty(),
-        ) {
-            let items: Vec<(&str, &Preset)> = settings
-                .presets
-                .iter()
-                .filter(|p| share.share_selected.contains(&p.name))
-                .map(|p| (p.name.as_str(), p))
-                .collect();
-            match encode_share_code(&items, settings) {
-                Ok((code, _decl)) => {
-                    share.share_code = code;
-                    share.copied = false;
-                }
-                Err(e) => log::warn!("[share] 生成分享码失败: {}", e),
+    ui.add_space(8.0);
+    if widgets::figma_auto_pill(
+        ui,
+        egui::Id::new("share_gen"),
+        i18n::t(i18n::Key::ShareGenBtn, lang),
+        true,
+        !share.share_selected.is_empty(),
+        pal,
+    )
+    .clicked()
+    {
+        let items: Vec<(&str, &Preset)> = settings
+            .presets
+            .iter()
+            .filter(|p| share.share_selected.contains(&p.name))
+            .map(|p| (p.name.as_str(), p))
+            .collect();
+        match encode_share_code(&items, settings) {
+            Ok((code, _decl)) => {
+                share.share_code = code;
+                share.copied = false;
             }
+            Err(e) => log::warn!("[share] 生成分享码失败: {}", e),
         }
-    });
+    }
 
     if !share.share_code.is_empty() {
-        ui.add_space(6.0);
-        ui.label(i18n::t(i18n::Key::ShareCodeLabel, lang));
-        // 只读展示：Label（天然不可编辑）+ 可选中；固定高度子框内滚动，
-        // 避免 TextEdit 随内容撑高把弹窗顶出应用界面
-        egui::ScrollArea::vertical()
-            .id_salt("share_code_view")
-            .max_height(110.0)
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new(i18n::t(i18n::Key::ShareCodeLabel, lang)).color(pal.text_soft));
+        ui.add_space(4.0);
+        egui::Frame::NONE
+            .fill(pal.bg_input)
+            .corner_radius(egui::CornerRadius::same(10))
+            .stroke(egui::Stroke::new(1.0, pal.border_input))
+            .inner_margin(egui::Margin::same(10))
             .show(ui, |ui| {
-                ui.add(
-                    egui::Label::new(egui::RichText::new(&share.share_code).monospace())
-                        .selectable(true)
-                        .wrap(),
-                );
+                egui::ScrollArea::vertical()
+                    .id_salt("share_code_view")
+                    .max_height(92.0)
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(&share.share_code)
+                                    .monospace()
+                                    .size(12.0)
+                                    .color(pal.text_primary),
+                            )
+                            .selectable(true)
+                            .wrap(),
+                        );
+                    });
             });
+        ui.add_space(6.0);
         ui.horizontal(|ui| {
-            if ui
-                .add(winui::FluentButton::new(i18n::t(
-                    i18n::Key::ShareCopyBtn,
-                    lang,
-                )))
-                .clicked()
+            if widgets::figma_auto_pill(
+                ui,
+                egui::Id::new("share_copy"),
+                i18n::t(i18n::Key::ShareCopyBtn, lang),
+                false,
+                true,
+                pal,
+            )
+            .clicked()
             {
                 ui.ctx().copy_text(share.share_code.clone());
                 share.copied = true;
             }
             if share.copied {
-                ui.small(
+                ui.label(
                     egui::RichText::new(i18n::t(i18n::Key::ShareCopiedMsg, lang))
-                        .color(ui.visuals().text_color()),
+                        .size(12.5)
+                        .color(pal.ok_green),
                 );
             }
         });
     }
 }
 
-/// 引入页：粘贴分享码 → 提取 → 勾选 → 添加到本地
+/// 引入页：粘贴 LCP2/LCP1 分享码 → 提取 → 勾选 → 添加到本地
 fn render_import_tab(
     ui: &mut egui::Ui,
     settings: &mut AppSettings,
     share: &mut PresetShareUi,
+    pal: &Palette,
     lang: &i18n::Language,
     avail_h: f32,
 ) {
-    let label_resp = ui.label(i18n::t(i18n::Key::SharePasteLabel, lang));
-    let item_sp = ui.spacing().item_spacing.y;
-    // 粘贴框下方内容预留：按钮行 32 + 垂直间隙；已提取再预留结果列表/版本警告/消息
-    let result_reserve = if share.import_items.is_some() {
-        198.0
-            + (share.import_ver_mismatch as u8) as f32 * 20.0
-            + (share.import_msg.is_some() as u8) as f32 * 20.0
-    } else {
-        0.0
-    };
-    // 下方内容（按钮行 32 + 间隙 + 显式间距）实测约 64：少扣会出外层滚动条，多扣会在按钮行下方留空余；
-    // 取 66 略多扣防滚动条。按钮行与底分隔线之间恒有 Frame 下边距 12px，属对话框内边距、无法消除
-    let paste_h =
-        (avail_h - label_resp.rect.height() - 32.0 - result_reserve - item_sp * 3.0 - 22.0)
-            .max(100.0);
-    // 粘贴框：add_sized 强制分配（宽夹到可用宽、高为实测剩余），撑满纵向空间而不撑爆弹窗
-    ui.add_sized(
-        egui::vec2(ui.available_width(), paste_h),
-        egui::TextEdit::multiline(&mut share.import_text)
-            .desired_width(f32::INFINITY)
-            .font(egui::TextStyle::Monospace),
+    ui.label(egui::RichText::new(i18n::t(i18n::Key::SharePasteLabel, lang)).color(pal.text_soft));
+    ui.add_space(6.0);
+    let box_h = if share.import_items.is_some() { 84.0 } else { (avail_h - 110.0).max(96.0) };
+    let w = ui.available_width();
+    widgets::figma_multiline_box(
+        ui,
+        egui::Id::new("share_import_box"),
+        &mut share.import_text,
+        egui::vec2(w, box_h),
+        "LCP2-... / LCP1-...",
+        true,
+        pal,
     );
-    ui.add_space(4.0);
+    ui.add_space(8.0);
     ui.horizontal(|ui| {
-        if widgets::accent_button(
+        if widgets::figma_auto_pill(
             ui,
+            egui::Id::new("share_extract"),
             i18n::t(i18n::Key::ShareExtractBtn, lang),
+            true,
             !share.import_text.trim().is_empty(),
-        ) {
+            pal,
+        )
+        .clicked()
+        {
             match decode_share_code(&share.import_text) {
                 Ok((gen, items, decl)) => {
                     if items.is_empty() {
@@ -1322,8 +1455,6 @@ fn render_import_tab(
                         share.import_ver_mismatch = gen != env!("CARGO_PKG_VERSION");
                         share.import_selected = vec![true; items.len()];
                         share.import_items = Some(items);
-                        // 声明持久化：serde 序列化后存到每个引入的预设
-                        // （imported_decl 字段），配置窗口感叹号读取展示
                         share.import_decl = serde_json::to_string(&decl).ok();
                         share.import_msg = None;
                     }
@@ -1338,12 +1469,15 @@ fn render_import_tab(
                 }
             }
         }
-        if ui
-            .add(winui::FluentButton::new(i18n::t(
-                i18n::Key::BtnPasteShareCode,
-                lang,
-            )))
-            .clicked()
+        if widgets::figma_auto_pill(
+            ui,
+            egui::Id::new("share_paste"),
+            i18n::t(i18n::Key::BtnPasteShareCode, lang),
+            false,
+            true,
+            pal,
+        )
+        .clicked()
         {
             if let Ok(text) =
                 arboard::Clipboard::new().and_then(|mut cb| cb.get_text().map(|s| s.to_string()))
@@ -1353,58 +1487,73 @@ fn render_import_tab(
         }
     });
 
-    // 版本不兼容警告（允许强制添加）
     if share.import_ver_mismatch {
         ui.add_space(4.0);
-        ui.small(
+        ui.label(
             egui::RichText::new(i18n::t(i18n::Key::ShareVerWarn, lang))
-                .color(ui.visuals().warn_fg_color),
+                .size(12.0)
+                .color(pal.warn_yellow),
         );
     }
 
-    // 提取结果列表（勾选后添加）：内容少时收缩，超出 160px 内部滚动
     if let Some(items) = &share.import_items {
+        ui.add_space(6.0);
         egui::ScrollArea::vertical()
             .id_salt("import_preset_list")
-            .max_height(160.0)
+            .max_height(120.0)
             .show(ui, |ui| {
                 for (i, (name, _)) in items.iter().enumerate() {
                     let mut checked = share.import_selected.get(i).copied().unwrap_or(true);
-                    if ui.checkbox(&mut checked, name).changed() {
+                    if widgets::figma_toggle_row(
+                        ui,
+                        egui::Id::new(("imp_item", i)),
+                        &mut checked,
+                        name,
+                        None,
+                        pal,
+                    ) {
                         if let Some(s) = share.import_selected.get_mut(i) {
                             *s = checked;
                         }
                     }
+                    ui.add_space(4.0);
                 }
             });
     }
 
-    // 结果 / 错误消息
     if let Some((ok, msg)) = &share.import_msg {
         ui.add_space(4.0);
-        ui.small(egui::RichText::new(msg).color(if *ok {
-            ui.visuals().text_color()
-        } else {
-            ui.visuals().error_fg_color
-        }));
+        ui.label(
+            egui::RichText::new(msg)
+                .size(12.5)
+                .color(if *ok { pal.ok_green } else { pal.danger_red }),
+        );
     }
 
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        if let Some(items) = share.import_items.clone() {
+    if let Some(items) = share.import_items.clone() {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
             let any_selected = share.import_selected.iter().any(|s| *s);
-            if widgets::accent_button(ui, i18n::t(i18n::Key::ShareAddBtn, lang), any_selected) {
+            if widgets::figma_auto_pill(
+                ui,
+                egui::Id::new("share_add"),
+                i18n::t(i18n::Key::ShareAddBtn, lang),
+                true,
+                any_selected,
+                pal,
+            )
+            .clicked()
+            {
                 let mut added = 0usize;
-                for (i, (name, params)) in items.iter().enumerate() {
+                for (i, (name, mut preset)) in items.into_iter().enumerate() {
                     if share.import_selected.get(i).copied().unwrap_or(false) {
-                        // 重名处理：追加序号避免覆盖本地预设
                         let mut final_name = name.clone();
                         let mut n = 2;
                         while settings.presets.iter().any(|p| p.name == final_name) {
                             final_name = format!("{} ({})", name, n);
                             n += 1;
                         }
-                        let mut preset = params.clone().to_preset(final_name);
+                        preset.name = final_name;
                         preset.imported = true;
                         preset.imported_decl = share.import_decl.clone();
                         settings.presets.push(preset);
@@ -1418,43 +1567,37 @@ fn render_import_tab(
                 share.import_items = None;
                 share.import_text.clear();
             }
-            if ui
-                .add(winui::FluentButton::new(i18n::t(
-                    i18n::Key::ShareCancelBtn,
-                    lang,
-                )))
-                .clicked()
+            if widgets::figma_auto_pill(
+                ui,
+                egui::Id::new("share_cancel"),
+                i18n::t(i18n::Key::ShareCancelBtn, lang),
+                false,
+                true,
+                pal,
+            )
+            .clicked()
             {
                 share.import_items = None;
                 share.import_msg = None;
             }
-        }
-    });
+        });
+    }
 }
 
 // ─────────────── 引入预设配置窗口（草稿隔离） ───────────────
 
-/// 引入预设"配置"窗口的运行时状态（随主进程生命周期）
 #[derive(Default)]
 pub struct PresetConfigUi {
     pub open: bool,
-    /// 正在配置的引入预设名
     pub preset_name: String,
-    /// 配置草稿：打开窗口时快照，全部控件绑草稿；确定时才写回真实设置
     pub draft: Option<AppSettings>,
-    /// 选中的分类：0=模型管理 1=参数面板 2=MCP 3=Server与网络 4=RPC
     pub category: u8,
-    /// 未配置完成的确认条（第一次点确定时置位）
     pub confirm_pending: bool,
-    /// 确认保存标志（校验通过或用户强制确认）
     pub confirm_saved: bool,
-    /// 结果消息
     pub msg: Option<(bool, String)>,
 }
 
 impl PresetConfigUi {
-    /// 打开配置窗口：快照当前设置并应用引入预设参数到草稿。
-    /// 快照按值接收（调用方 clone 后移动），彻底脱离 settings 借用。
     pub fn open_for(&mut self, preset: &Preset, settings_snapshot: AppSettings) {
         log::info!("[preset_share] open_for: {}", preset.name);
         self.open = true;
@@ -1469,7 +1612,6 @@ impl PresetConfigUi {
     }
 }
 
-/// 分类定义（id, i18n 键）
 const CONFIG_CATS: &[(u8, i18n::Key)] = &[
     (0, i18n::Key::TabModel),
     (1, i18n::Key::TabParams),
@@ -1478,7 +1620,7 @@ const CONFIG_CATS: &[(u8, i18n::Key)] = &[
     (4, i18n::Key::TabRpc),
 ];
 
-/// 引入预设配置窗口（草稿隔离：全部控件绑草稿，确定时才写回真实设置）
+/// 引入预设配置窗口（草稿隔离）
 pub fn config_window(
     ctx: &egui::Context,
     settings: &mut AppSettings,
@@ -1489,15 +1631,9 @@ pub fn config_window(
     if !cfg.open {
         return;
     }
-    log::info!(
-        "[preset_share] config_window 渲染中（预设: {}）",
-        cfg.preset_name
-    );
     let Some(draft) = cfg.draft.as_mut() else {
-        log::warn!("[preset_share] draft 缺失，窗口无法显示");
         return;
     };
-    // 声明数据来源：正在配置的预设所存的 imported_decl（分享码导入时写入）
     let decl_effective: ShareDecl = settings
         .presets
         .iter()
@@ -1508,178 +1644,148 @@ pub fn config_window(
 
     let mut cancel_clicked = false;
     let mut save_clicked = false;
-    // 分类快照：内容闭包取拷贝，避免与侧栏闭包的 &mut cfg.category 写冲突
-    // （Rust 2021 不相交捕获按字段划分，两闭包同帧内先后调用也无法共享可变借用）
-    let category = cfg.category;
-    let accent = crate::theme::accent_color(&settings.accent_color);
+    let pal = Palette::from_config(settings.dark_mode, &settings.accent_color);
     let screen = ctx.content_rect().size();
-    // 默认尺寸随应用窗口缩放（封顶 1000x640，下限 680x380），保证弹窗完整落在应用界面内；
-    // 组件还会再夹到屏幕内（与原窗口 max 92% 屏幕的意图一致）
-    let width = (screen.x * 0.85).clamp(680.0, 1000.0);
-    let max_height = (screen.y * 0.85).clamp(380.0, 640.0);
-    let should_close = widgets::dialog_with_side_panel(
+    let width = (screen.x * 0.84).clamp(680.0, 980.0);
+    let max_height = (screen.y * 0.84).clamp(420.0, 650.0);
+
+    let should_close = widgets::figma_dialog(
         ctx,
         "preset_config_dialog",
         i18n::t(i18n::Key::ConfigWindowTitle, lang),
         width,
-        150.0,
         max_height,
-        // 中央内容区：顶行（预设名 + 声明入口）固定，分类内容占满剩余高度并内部滚动
+        &pal,
         |ui, avail_h| {
-            let start_y = ui.cursor().top();
-            // 顶行：正在配置的预设名 + "分享依赖声明"按钮入口
             ui.horizontal(|ui| {
-                // 主文本色随深浅色主题切换（不可用 .strong()：其颜色恒为按下态前景色=白色）
-                ui.label(format!(
-                    "{}: {}",
-                    i18n::t(i18n::Key::ConfigPresetLabel, lang),
-                    cfg.preset_name
-                ));
-                // 声明入口：文字按钮，点击打开依赖声明阅读窗口
-                if ui
-                    .button(i18n::t(i18n::Key::ShareDeclBtnText, lang))
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{}: {}",
+                        i18n::t(i18n::Key::ConfigPresetLabel, lang),
+                        cfg.preset_name
+                    ))
+                    .color(pal.text_soft),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::figma_auto_pill(
+                        ui,
+                        egui::Id::new("cfg_decl_btn"),
+                        i18n::t(i18n::Key::ShareDeclBtnText, lang),
+                        false,
+                        true,
+                        &pal,
+                    )
                     .on_hover_text(i18n::t(i18n::Key::ShareDeclBtnTip, lang))
                     .clicked()
-                {
-                    // 从正在配置的预设读取声明
-                    share.decl_window_text = settings
-                        .presets
-                        .iter()
-                        .find(|p| p.name == cfg.preset_name)
-                        .and_then(|p| p.imported_decl.clone())
-                        .and_then(|json| serde_json::from_str::<ShareDecl>(&json).ok())
-                        .map(|d| format_decl_text(&d, lang))
-                        .unwrap_or_default();
-                    share.decl_window_open = true;
-                }
+                    {
+                        share.decl_window_text = settings
+                            .presets
+                            .iter()
+                            .find(|p| p.name == cfg.preset_name)
+                            .and_then(|p| p.imported_decl.clone())
+                            .and_then(|json| serde_json::from_str::<ShareDecl>(&json).ok())
+                            .map(|d| format_decl_text(&d, lang))
+                            .unwrap_or_default();
+                        share.decl_window_open = true;
+                    }
+                });
             });
+            ui.add_space(6.0);
+            let cat_opts: Vec<(&str, bool)> = CONFIG_CATS
+                .iter()
+                .map(|(cid, key)| (i18n::t(*key, lang), cfg.category == *cid))
+                .collect();
+            if let Some(sel) =
+                widgets::figma_chip_group(ui, egui::Id::new("cfg_cats"), &cat_opts, &pal)
+            {
+                cfg.category = CONFIG_CATS[sel].0;
+            }
+            ui.add_space(6.0);
             ui.separator();
-            // 扣除顶行已占用的高度后，让分类内容滚动区撑满剩余空间（同 mcp_panel 的推算方式）
-            let used_h = ui.cursor().top() - start_y;
-            // 中央配置区：按分类渲染（复用现有面板函数，绑定草稿）
+            ui.add_space(8.0);
+
+            let card_w = (ui.available_width() - 8.0).max(520.0);
             egui::ScrollArea::vertical()
                 .id_salt("preset_cfg_content")
-                .auto_shrink(false)
-                .max_height((avail_h - used_h).max(80.0))
-                .show(ui, |ui| match category {
-                    0 => crate::ui::model_panel::ui(ui, draft, lang),
-                    1 => crate::ui::params_panel::ui(ui, draft, lang),
-                    2 => crate::ui::mcp_panel::ui(ui, draft, lang),
-                    3 => render_server_network_card(ui, draft, lang),
-                    4 => render_rpc_card(ui, draft, lang),
+                .max_height((avail_h - 92.0).max(160.0))
+                .show(ui, |ui| match cfg.category {
+                    0 => crate::ui::model_panel::render_for_dialog(ui, draft, lang, &pal, card_w),
+                    1 => crate::ui::params_panel::render_for_dialog(ui, draft, lang, &pal, card_w),
+                    2 => crate::ui::mcp_panel::render_for_dialog(ui, draft, lang, &pal, card_w),
+                    3 => render_server_network_card(ui, draft, &pal, card_w, lang),
+                    4 => render_rpc_card(ui, draft, &pal, card_w, lang),
                     _ => {}
                 });
         },
-        // 左侧分类导航：全宽按钮、选中态主题色填充（现代化样式）
-        |ui| {
-            for (cat_id, key) in CONFIG_CATS {
-                let selected = cfg.category == *cat_id;
-                let text = egui::RichText::new(i18n::t(*key, lang));
-                let btn = if selected {
-                    egui::Button::new(text.color(widgets::contrast_text(accent)))
-                        .fill(accent)
-                        .corner_radius(4.0)
-                } else {
-                    egui::Button::new(text)
-                        .fill(ui.visuals().widgets.inactive.bg_fill)
-                        .corner_radius(4.0)
-                };
-                if ui.add_sized([ui.available_width(), 30.0], btn).clicked() {
-                    cfg.category = *cat_id;
-                }
-                ui.add_space(3.0);
-            }
-        },
-        // 底部操作条：确定 / 取消 + 未配置确认消息
         |ui| {
             if cfg.confirm_pending {
-                ui.small(
+                ui.label(
                     egui::RichText::new(i18n::t(i18n::Key::ConfigConfirmPending, lang))
-                        .color(ui.visuals().warn_fg_color),
+                        .size(12.5)
+                        .color(pal.warn_yellow),
                 );
+                ui.add_space(6.0);
             }
-            if let Some((ok, msg)) = &cfg.msg {
-                ui.small(egui::RichText::new(msg).color(if *ok {
-                    ui.visuals().text_color()
-                } else {
-                    ui.visuals().error_fg_color
-                }));
-            }
-            // 操作按钮右对齐（顺手好点），加大尺寸；确定为主操作（低饱和主题色填充）
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let primary_fill =
-                    egui::Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 175);
-                if ui
-                    .add_sized(
-                        [104.0, 32.0],
-                        widgets::rounded_button(
-                            i18n::t(i18n::Key::ConfigSaveBtn, lang),
-                            Some(primary_fill),
-                        ),
-                    )
-                    .clicked()
-                {
-                    save_clicked = true;
-                }
-                if ui
-                    .add_sized(
-                        [104.0, 32.0],
-                        widgets::rounded_button(i18n::t(i18n::Key::ShareCancelBtn, lang), None),
-                    )
-                    .clicked()
+                if widgets::figma_auto_pill(
+                    ui,
+                    egui::Id::new("cfg_cancel"),
+                    i18n::t(i18n::Key::ShareCancelBtn, lang),
+                    false,
+                    true,
+                    &pal,
+                )
+                .clicked()
                 {
                     cancel_clicked = true;
+                }
+                if widgets::figma_auto_pill(
+                    ui,
+                    egui::Id::new("cfg_save"),
+                    i18n::t(i18n::Key::ConfigSaveBtn, lang),
+                    true,
+                    true,
+                    &pal,
+                )
+                .clicked()
+                {
+                    save_clicked = true;
                 }
             });
             false
         },
     );
 
-    // footer 闭包只记录点击：内容闭包持有 draft 的可变借用，校验与写回在
-    // dialog 返回后进行（同 mcp_panel editor_window 的枚举中转思路）
     if save_clicked {
         if cfg.confirm_pending {
-            // 第二次点击：用户确认保存未配置完成的内容
-            cfg.msg = Some((
-                true,
-                i18n::t(i18n::Key::ConfigSavedPartial, lang).to_string(),
-            ));
+            cfg.msg = Some((true, i18n::t(i18n::Key::ConfigSavedPartial, lang).to_string()));
             cfg.confirm_saved = true;
+        } else if collect_missing(&decl_effective, draft) {
+            cfg.confirm_pending = true;
         } else {
-            // 校验：模型路径 / 声明的 MCP 命令是否已配置
-            let missing = collect_missing(&decl_effective, draft);
-            if missing {
-                cfg.confirm_pending = true;
-            } else {
-                cfg.confirm_saved = true;
-            }
+            cfg.confirm_saved = true;
         }
     }
     if cancel_clicked {
         cfg.confirm_pending = false;
     }
 
-    // 写回：用户点确定（confirm_saved）且草稿存在
     if !should_close && !cancel_clicked && cfg.confirm_saved {
         if let Some(draft) = cfg.draft.clone() {
-            // 1) 全局写回（MCP 定义/网络/RPC 等全部草稿内容）。
-            //    预设列表保留实时状态：若整体覆盖，会把步骤 2 写入的预设更新
-            //    以及确认期间外部对预设的增删改一并冲掉
             let mut merged = draft.clone();
             merged.presets = settings.presets.clone();
             *settings = merged;
-            // 2) 更新本预设：用 Preset::from_settings 全量快照回写。
-            //    （ParamsExport 仅 39 个参数白名单字段，会把 host/port/sampler_seq
-            //    等其余字段留在旧值上，导致"从预设启动"覆盖掉用户的修改）
             if let Some(preset) = settings
                 .presets
                 .iter_mut()
                 .find(|p| p.name == cfg.preset_name)
             {
                 let imported_decl = preset.imported_decl.clone();
+                let saved_color = preset.color.clone();
                 *preset = Preset::from_settings(&draft, cfg.preset_name.clone());
-                preset.imported = true; // 引入标记持久（配置可随时再改）
-                preset.imported_decl = imported_decl; // 声明不随快照丢失
+                preset.imported = true;
+                preset.imported_decl = imported_decl;
+                preset.color = saved_color;
             }
             cfg.msg = Some((true, i18n::t(i18n::Key::ConfigSavedOk, lang).to_string()));
         }
@@ -1690,7 +1796,6 @@ pub fn config_window(
     }
 }
 
-/// 检查声明的必配项是否已配置（模型路径 + 声明的 MCP 命令）
 fn collect_missing(decl: &ShareDecl, draft: &AppSettings) -> bool {
     if draft.model_path.as_os_str().is_empty() {
         return true;
@@ -1709,119 +1814,149 @@ fn collect_missing(decl: &ShareDecl, draft: &AppSettings) -> bool {
     false
 }
 
-/// Server 与网络简版配置卡（配置窗口专用；不含进程管理/下载按钮）
-fn render_server_network_card(ui: &mut egui::Ui, s: &mut AppSettings, lang: &i18n::Language) {
-    let accent = crate::theme::accent_color(&s.accent_color);
-    widgets::card(ui, i18n::t(i18n::Key::SectionNetwork, lang), accent, |ui| {
+fn render_server_network_card(
+    ui: &mut egui::Ui,
+    s: &mut AppSettings,
+    pal: &Palette,
+    card_w: f32,
+    lang: &i18n::Language,
+) {
+    widgets::figma_card(ui, i18n::t(i18n::Key::SectionNetwork, lang), pal, card_w, |ui| {
+        widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelServerPath, lang), None, pal);
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelServerPath, lang));
             let mut p = s.server_path.to_string_lossy().to_string();
-            if ui.text_edit_singleline(&mut p).changed() {
+            if widgets::figma_input_box(ui, egui::Id::new("cfg_srv_path"), &mut p, 340.0, "", pal) {
                 s.server_path = std::path::PathBuf::from(p.trim());
             }
-            if ui.button(i18n::t(i18n::Key::BtnBrowse, lang)).clicked() {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("exe", &["exe"])
-                    .pick_file()
-                {
+            if widgets::figma_auto_pill(
+                ui,
+                egui::Id::new("cfg_srv_browse"),
+                i18n::t(i18n::Key::BtnBrowse, lang),
+                false,
+                true,
+                pal,
+            )
+            .clicked()
+            {
+                if let Some(path) = rfd::FileDialog::new().add_filter("exe", &["exe"]).pick_file() {
                     s.server_path = path;
                 }
             }
         });
-        ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelHost, lang));
-            ui.text_edit_singleline(&mut s.host);
-            ui.label(i18n::t(i18n::Key::LabelPort, lang));
-            ui.add(egui::DragValue::new(&mut s.port).range(1..=65535));
-            ui.label(i18n::t(i18n::Key::LabelParallelSlots, lang));
-            ui.add(egui::DragValue::new(&mut s.parallel_slots).range(-1..=1024));
+        ui.add_space(10.0);
+        ui.columns(2, |cols| {
+            widgets::figma_field_header(&mut cols[0], i18n::t(i18n::Key::LabelHost, lang), None, pal);
+            cols[0].add_space(4.0);
+            widgets::figma_input_box(&mut cols[0], egui::Id::new("cfg_host"), &mut s.host, 220.0, "127.0.0.1", pal);
+            cols[0].add_space(8.0);
+            widgets::figma_field_header(&mut cols[0], i18n::t(i18n::Key::LabelParallelSlots, lang), None, pal);
+            cols[0].add_space(4.0);
+            widgets::figma_drag_value(&mut cols[0], egui::Id::new("cfg_slots"), &mut s.parallel_slots, -1..=1024, 1.0, 120.0, "", pal);
             if s.parallel_slots == 0 {
                 s.parallel_slots = 1;
             }
+
+            widgets::figma_field_header(&mut cols[1], i18n::t(i18n::Key::LabelPort, lang), None, pal);
+            cols[1].add_space(4.0);
+            widgets::figma_drag_value(&mut cols[1], egui::Id::new("cfg_port"), &mut s.port, 1..=65535, 1.0, 120.0, "", pal);
+            cols[1].add_space(8.0);
+            widgets::figma_field_header(&mut cols[1], i18n::t(i18n::Key::LabelAlias, lang), None, pal);
+            cols[1].add_space(4.0);
+            widgets::figma_input_box(&mut cols[1], egui::Id::new("cfg_alias"), &mut s.alias, 220.0, "", pal);
         });
-        ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelSessionTimeout, lang));
-            ui.add(egui::DragValue::new(&mut s.session_timeout).range(60..=3600));
-            ui.label(i18n::t(i18n::Key::LabelAlias, lang));
-            ui.text_edit_singleline(&mut s.alias);
-        });
+        ui.add_space(10.0);
+        widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelApiKey, lang), None, pal);
         ui.add_space(4.0);
-        ui.separator();
-        // API 安全性：卡内子分组
-        ui.label(i18n::t(i18n::Key::SectionApiSecurity, lang));
-        ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelApiKey, lang));
-            ui.text_edit_singleline(&mut s.api_key);
-        });
-        ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelApiPrefix, lang));
-            ui.text_edit_singleline(&mut s.api_prefix);
-        });
-        ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelCorsOrigins, lang));
-            ui.text_edit_singleline(&mut s.cors_origins);
-        });
-        ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelNuma, lang));
-            ui.text_edit_singleline(&mut s.numa);
-        });
+        widgets::figma_input_box(ui, egui::Id::new("cfg_ak"), &mut s.api_key, 320.0, "", pal);
     });
 }
 
-/// RPC 简版配置卡（配置窗口专用；仅参数，不含进程管理）
-fn render_rpc_card(ui: &mut egui::Ui, s: &mut AppSettings, lang: &i18n::Language) {
-    let accent = crate::theme::accent_color(&s.accent_color);
-    widgets::card(ui, i18n::t(i18n::Key::TabRpc, lang), accent, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelRpcEndpoints, lang));
-            ui.text_edit_singleline(&mut s.rpc_endpoints);
-            ui.small(i18n::t(i18n::Key::HintRpcEndpoints, lang));
+fn render_rpc_card(
+    ui: &mut egui::Ui,
+    s: &mut AppSettings,
+    pal: &Palette,
+    card_w: f32,
+    lang: &i18n::Language,
+) {
+    widgets::figma_card(ui, i18n::t(i18n::Key::TabRpc, lang), pal, card_w, |ui| {
+        widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelRpcEndpoints, lang), None, pal);
+        ui.add_space(4.0);
+        widgets::figma_input_box(ui, egui::Id::new("cfg_rpce"), &mut s.rpc_endpoints, 340.0, "127.0.0.1:50052", pal);
+        ui.add_space(8.0);
+        ui.columns(2, |cols| {
+            widgets::figma_field_header(&mut cols[0], i18n::t(i18n::Key::LabelRpcThreads, lang), None, pal);
+            cols[0].add_space(4.0);
+            widgets::figma_drag_value(&mut cols[0], egui::Id::new("cfg_rpct"), &mut s.rpc_threads, 1..=1024, 1.0, 120.0, "", pal);
+
+            widgets::figma_field_header(&mut cols[1], i18n::t(i18n::Key::LabelRpcDevice, lang), None, pal);
+            cols[1].add_space(4.0);
+            widgets::figma_input_box(&mut cols[1], egui::Id::new("cfg_rpcd"), &mut s.rpc_device, 200.0, "", pal);
         });
-        ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelRpcThreads, lang));
-            ui.add(egui::DragValue::new(&mut s.rpc_threads).range(1..=1024));
-            ui.label(i18n::t(i18n::Key::LabelRpcDevice, lang));
-            ui.text_edit_singleline(&mut s.rpc_device);
-        });
-        ui.horizontal(|ui| {
-            ui.label(i18n::t(i18n::Key::LabelRpcCache, lang));
-            ui.checkbox(&mut s.rpc_cache, "");
-        });
+        ui.add_space(8.0);
+        widgets::figma_toggle_row(ui, egui::Id::new("cfg_rpcc"), &mut s.rpc_cache, i18n::t(i18n::Key::LabelRpcCache, lang), None, pal);
     });
 }
 
-// ─────────────── 依赖声明阅读窗口 ───────────────
-
-/// 依赖声明阅读窗口：只读展示分享者声明的内容，MCP 命令可复制
-pub fn decl_window(ctx: &egui::Context, share: &mut PresetShareUi, lang: &i18n::Language) {
+/// 依赖声明阅读窗口
+pub fn decl_window(
+    ctx: &egui::Context,
+    dark: bool,
+    accent_hex: &str,
+    share: &mut PresetShareUi,
+    lang: &i18n::Language,
+) {
     if !share.decl_window_open {
         return;
     }
-    let should_close = widgets::dialog(
+    let pal = Palette::from_config(dark, accent_hex);
+    let should_close = widgets::figma_dialog(
         ctx,
         "preset_share_decl_dialog",
         i18n::t(i18n::Key::ShareDeclWindowTitle, lang),
         520.0,
         380.0,
+        &pal,
         |ui, _avail_h| {
-            ui.small(i18n::t(i18n::Key::ShareDeclWindowHint, lang));
+            ui.label(
+                egui::RichText::new(i18n::t(i18n::Key::ShareDeclWindowHint, lang))
+                    .size(12.5)
+                    .color(pal.text_muted),
+            );
+            ui.add_space(6.0);
             ui.separator();
+            ui.add_space(6.0);
             ui.add(
-                egui::Label::new(egui::RichText::new(&share.decl_window_text).monospace())
-                    .selectable(true)
-                    .wrap(),
+                egui::Label::new(
+                    egui::RichText::new(&share.decl_window_text)
+                        .monospace()
+                        .size(12.5)
+                        .color(pal.text_primary),
+                )
+                .selectable(true)
+                .wrap(),
             );
         },
         |ui| {
             let mut copy = false;
             ui.horizontal(|ui| {
-                if ui.button(i18n::t(i18n::Key::ShareCopyBtn, lang)).clicked() {
+                if widgets::figma_auto_pill(
+                    ui,
+                    egui::Id::new("decl_copy"),
+                    i18n::t(i18n::Key::ShareCopyBtn, lang),
+                    false,
+                    true,
+                    &pal,
+                )
+                .clicked()
+                {
                     copy = true;
                 }
                 if share.copied {
-                    ui.small(
+                    ui.label(
                         egui::RichText::new(i18n::t(i18n::Key::ShareCopiedMsg, lang))
-                            .color(ui.visuals().text_color()),
+                            .size(12.5)
+                            .color(pal.ok_green),
                     );
                 }
             });
@@ -1834,7 +1969,6 @@ pub fn decl_window(ctx: &egui::Context, share: &mut PresetShareUi, lang: &i18n::
     );
     share.decl_window_open = !should_close;
 }
-
 /// 生成声明阅读文本（声明窗口与感叹号窗口共用）
 fn format_decl_text(decl: &ShareDecl, lang: &i18n::Language) -> String {
     let mut out = String::new();
@@ -1976,5 +2110,104 @@ mod tests {
         assert_eq!(from_preset.kvmem_raw_k_nvme, true);
         assert_eq!(from_preset.kv_dtype, "q4_0");
         assert_eq!(from_preset.spec_kv_dtype, "q5_0");
+    }
+
+    #[test]
+    fn share_code_v2_roundtrips_all_new_llama_params_and_strips_local_paths() {
+        let mut s = AppSettings::default();
+        s.load_mode = "mlock".to_string();
+        s.enable_cache_type_kv = true;
+        s.cache_type_k = "turbo3".to_string();
+        s.cache_type_v = "turbo2".to_string();
+        s.enable_min_p = true;
+        s.min_p = 0.08;
+        s.enable_xtc = true;
+        s.xtc_probability = 0.25;
+        s.enable_rope_scaling = true;
+        s.rope_scaling = "yarn".to_string();
+        s.dry_multiplier = 0.8;
+        s.threads = 12;
+        s.rocm_gpu_target = "gfx1151".to_string();
+        s.spec_ngram_simple_size_n = 16;
+        s.mcp_enabled = true;
+        s.mcp_server_states.insert("fs".to_string(), true);
+        s.model_path = PathBuf::from(r"D:\models\secret.gguf");
+        s.model_dir = PathBuf::from(r"D:\models");
+
+        let mut p = Preset::from_settings(&s, "TurboMix".to_string());
+        p.color = "#E6324B".to_string();
+
+        let (code, decl) = encode_share_code(&[("TurboMix", &p)], &s).unwrap();
+        assert!(code.starts_with(SHARE_PREFIX_V2));
+        assert!(decl.model_required);
+
+        let (_ver, items, _decl2) = decode_share_code(&code).unwrap();
+        assert_eq!(items.len(), 1);
+        let (decoded_name, decoded) = &items[0];
+        assert_eq!(decoded_name, "TurboMix");
+        assert_eq!(decoded.load_mode, "mlock");
+        assert!(decoded.enable_cache_type_kv);
+        assert_eq!(decoded.cache_type_k, "turbo3");
+        assert_eq!(decoded.cache_type_v, "turbo2");
+        assert!(decoded.enable_min_p);
+        assert!((decoded.min_p - 0.08).abs() < 1e-5);
+        assert!(decoded.enable_xtc);
+        assert!((decoded.xtc_probability - 0.25).abs() < 1e-5);
+        assert!(decoded.enable_rope_scaling);
+        assert_eq!(decoded.rope_scaling, "yarn");
+        assert!((decoded.dry_multiplier - 0.8).abs() < 1e-5);
+        assert_eq!(decoded.threads, 12);
+        assert_eq!(decoded.rocm_gpu_target, "gfx1151");
+        assert_eq!(decoded.spec_ngram_simple_size_n, 16);
+        assert!(decoded.mcp_enabled);
+        assert_eq!(decoded.mcp_server_states.get("fs"), Some(&true));
+        assert_eq!(decoded.color, "#E6324B");
+        // 本机模型路径应已脱敏清空
+        assert!(decoded.model_path.as_os_str().is_empty());
+        assert!(decoded.model_dir.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn share_code_v1_remains_decodable() {
+        let params = ParamsExport::from_settings(&AppSettings::default());
+        let payload = SharePayload {
+            lv: 1,
+            gen: "0.2.1".to_string(),
+            presets: vec![ShareItem {
+                name: "Legacy".to_string(),
+                params: serde_json::to_value(&params).unwrap(),
+            }],
+            decl: ShareDecl::default(),
+        };
+        let json = serde_json::to_vec(&payload).unwrap();
+        use flate2::write::GzEncoder;
+        use std::io::Write;
+        let mut enc = GzEncoder::new(Vec::new(), flate2::Compression::default());
+        enc.write_all(&json).unwrap();
+        let compressed = enc.finish().unwrap();
+        let code = format!("{}{}", SHARE_PREFIX_V1, base64url_encode(&compressed));
+
+        let (gen, items, _) = decode_share_code(&code).unwrap();
+        assert_eq!(gen, "0.2.1");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].0, "Legacy");
+    }
+
+    #[test]
+    fn params_json_export_import_preserves_local_model_path() {
+        let mut src = AppSettings::default();
+        src.load_mode = "mmap".to_string();
+        src.cache_type_k = "turbo4".to_string();
+        src.threads = 8;
+        src.model_path = PathBuf::from(r"D:\src\m.gguf");
+        let json = export_params_json(&src).unwrap();
+
+        let mut dst = AppSettings::default();
+        dst.model_path = PathBuf::from(r"E:\dst\keep_me.gguf");
+        import_params_json(&json, &mut dst).unwrap();
+        assert_eq!(dst.load_mode, "mmap");
+        assert_eq!(dst.cache_type_k, "turbo4");
+        assert_eq!(dst.threads, 8);
+        assert_eq!(dst.model_path, PathBuf::from(r"E:\dst\keep_me.gguf"));
     }
 }
