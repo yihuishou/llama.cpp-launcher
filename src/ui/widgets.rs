@@ -593,6 +593,48 @@ pub fn figma_chip_group(
 }
 
 /// Figma 圆角卡片容器（带左竖强调条与 20px 标题）
+fn paint_title_with_accent_bar(
+    ui: &mut Ui,
+    title: &str,
+    font_size: f32,
+    strong: bool,
+    bar_h: f32,
+    gap: f32,
+    pal: &Palette,
+) -> Rect {
+    let mut rt = egui::RichText::new(title)
+        .size(font_size)
+        .color(pal.text_primary);
+    if strong {
+        rt = rt.strong();
+    }
+    let galley = egui::WidgetText::from(rt).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::FontSelection::Default,
+    );
+    let (bar_slot, _) = ui.allocate_exact_size(
+        Vec2::new(4.0, galley.size().y.max(bar_h)),
+        Sense::hover(),
+    );
+    ui.add_space(gap);
+    let label_resp = ui.label(galley.clone());
+    // 按实际字形外接框（mesh_bounds）的垂直中心定位竖条，确保 CJK 与西文标题均严格居中对齐
+    let visual_cy = if galley.mesh_bounds.height() > 0.0 {
+        label_resp.rect.min.y + galley.mesh_bounds.center().y
+    } else {
+        label_resp.rect.center().y
+    };
+    let bar = Rect::from_center_size(
+        Pos2::new(bar_slot.center().x, visual_cy),
+        Vec2::new(4.0, bar_h),
+    );
+    ui.painter()
+        .rect_filled(bar, CornerRadius::same(2), pal.accent);
+    bar
+}
+
 pub fn figma_card<R>(
     ui: &mut Ui,
     title: &str,
@@ -631,16 +673,7 @@ pub fn figma_card_with_header_right<R>(
             ui.set_width(inner_w);
             ui.set_max_width(inner_w);
             ui.horizontal(|ui| {
-                let (bar_rect, _) = ui.allocate_exact_size(Vec2::new(4.0, 20.0), Sense::hover());
-                let bar =
-                    Rect::from_min_size(bar_rect.min + Vec2::new(0.0, 2.0), Vec2::new(4.0, 17.0));
-                ui.painter().rect_filled(bar, CornerRadius::same(2), pal.accent);
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(title)
-                        .size(20.0)
-                        .color(pal.text_primary),
-                );
+                paint_title_with_accent_bar(ui, title, 20.0, false, 18.0, 6.0, pal);
                 ui.with_layout(Layout::right_to_left(Align::Center), header_right);
             });
             ui.add_space(18.0);
@@ -995,17 +1028,7 @@ pub fn figma_dialog(
                         Vec2::new(dialog_w, 28.0),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            let (bar_r, _) =
-                                ui.allocate_exact_size(Vec2::new(4.0, 18.0), Sense::hover());
-                            ui.painter()
-                                .rect_filled(bar_r, CornerRadius::same(2), pal.accent);
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new(title)
-                                    .size(17.0)
-                                    .strong()
-                                    .color(pal.text_primary),
-                            );
+                            paint_title_with_accent_bar(ui, title, 17.0, true, 16.0, 4.0, pal);
                             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                 let (cr, cresp) =
                                     ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
@@ -1059,4 +1082,54 @@ pub fn figma_dialog(
         });
 
     close
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_accent_bar_aligns_with_glyph_mesh_bounds_center() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let pal = Palette::from_config(false, "#E6324B");
+
+        let mut bars = Vec::new();
+        let mut expected_cys = Vec::new();
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (text, sz, strong, bar_h) in [
+                ("Server 配置", 20.0, false, 18.0),
+                ("网络", 20.0, false, 18.0),
+                ("确认删除预设", 17.0, true, 16.0),
+            ] {
+                ui.horizontal(|ui| {
+                    let top_y = ui.cursor().top();
+                    let bar = paint_title_with_accent_bar(ui, text, sz, strong, bar_h, 6.0, &pal);
+                    let mut rt = egui::RichText::new(text).size(sz).color(pal.text_primary);
+                    if strong {
+                        rt = rt.strong();
+                    }
+                    let galley = egui::WidgetText::from(rt).into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Extend),
+                        f32::INFINITY,
+                        egui::FontSelection::Default,
+                    );
+                    bars.push(bar);
+                    expected_cys.push(top_y + galley.mesh_bounds.center().y);
+                });
+            }
+        });
+        out.textures_delta.clear();
+
+        for (bar, exp_cy) in bars.iter().zip(expected_cys.iter()) {
+            assert!(
+                (bar.center().y - exp_cy).abs() < 0.01,
+                "bar center {} must match glyph center {}",
+                bar.center().y,
+                exp_cy
+            );
+        }
+    }
 }
