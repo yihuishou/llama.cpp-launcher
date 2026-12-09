@@ -1844,8 +1844,8 @@ impl Key {
             (Key::BtnBrowseCert, &Language::En) => "Browse…",
 
             // 推测解码 (Speculative Decoding)
-            (Key::SectionSpecDecoding, &Language::Zh) => "推测解码",
-            (Key::SectionSpecDecoding, &Language::En) => "Speculative Decoding",
+            (Key::SectionSpecDecoding, &Language::Zh) => "推测解码 (MTP)",
+            (Key::SectionSpecDecoding, &Language::En) => "Speculative Decoding (MTP)",
             (Key::SectionNetwork, &Language::Zh) => "网络",
             (Key::SectionNetwork, &Language::En) => "Network",
             (Key::SectionFeatures, &Language::Zh) => "功能",
