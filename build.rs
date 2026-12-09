@@ -55,6 +55,8 @@ fn package_version_u64() -> u64 {
 }
 
 fn main() {
+    println!("cargo:rerun-if-changed=assets/llama.ico");
+    println!("cargo:rerun-if-changed=llama-cpp-launcher.png");
     // build.rs 运行在 host 上，不能用 #[cfg(windows)] 判断目标平台
     // 必须通过 CARGO_CFG_TARGET_OS 环境变量判断
     let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();

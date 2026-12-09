@@ -1,54 +1,37 @@
-# src/ui/ — UI 面板目录
+# src/ui/ — Figma 3.0 UI 视图与面板目录
 
 ## OVERVIEW
 
-13 个 egui 面板 + widgets/helper 可复用组件 + 模型标签解析。纯渲染，业务逻辑委托给 app/config/engine。详见根 AGENTS.md / engine/AGENTS.md / config/AGENTS.md。
+采用纯 `egui 0.38` 自绘的 Figma 3.0 架构：双模式全屏视图（`launch_screen` 启动界面 + `workbench` 居中弹簧工作台），配合 12 个功能面板、全局模糊搜索索引与共用原生风格圆角控件库。业务逻辑仍完全委托给 `app`/`config`/`engine`。
 
 ## STRUCTURE
 
-- server_panel: llama-server 路径/端口/槽位、启停/重启、状态、RPC 模式开关
-- rpc_panel: ggml-rpc-server 路径/端口/threads/device/cache、启停、状态
-- model_panel: GGUF 目录浏览、列表、彩色标签解析、mmproj/DFlash 切换
-- params_panel: 上下文与批处理、思考与对话、GPU 与设备、KV 缓存、推测解码、多模态、
-  线程、采样、采样器链、结构化输出；另含 5 个高级分组——长上下文缩放（RoPE/YaRN）、
-  适配器（LoRA/控制向量）、服务与运行、高级加载与性能、嵌入与重排
-- mcp_panel: MCP 服务器配置、状态管理
-- log_panel: 服务器日志 ui() + 远程调用日志 rpc_ui() + 编译日志 build_ui()，共享 render()/LogSource trait；prefill 进度条、max_log_lines 上限
-- launch_commands_panel: server/RPC 最终启动命令只读展示
-- presets_panel: 预设保存/应用/删除/重命名/自启动 + 分享/引入入口；返回 PresetPanelRequest（None/StartServer/StartRpc/OpenConfig）
-- preset_share: 预设分享/引入模块（分享码 encode/decode、依赖声明 ShareDecl、引入配置窗口草稿隔离、声明阅读窗口）；进程生命周期仍走 engine，由 app.rs 响应 PresetPanelRequest
-- build_panel: llama.cpp 编译页（编译环境检测、仓库/分支/Tag、编译开关分组——CUDA/ROCm 按工具包安装状态门控（勾选由 build::sync_options_with_env 随环境检测校正：工具包缺失清空该组、NCCL/RCCL 按检测结果），通用与网页客户端资源始终显示、spec 为 =OFF 的开关显示名前置「禁用」、编译命令预览（monospace + 复制到剪贴板，源自 build::cmake_command_preview）、克隆/更新/编译入口——「开始编译」可用性 = 环境必需项齐全 + CUDA/ROCm 工具包至少一个可用 + 源码目录非空 + 未在克隆/更新中，由 can_build 判定（禁用时按钮下方显示 BuildBtnBuildHint）；「开始编译」点击调 build::BuildHandle::start（在此刻快照设置），按钮另受 !is_busy 门控，状态由 render_build_status 渲染——配置中/编译中（BuildStatusConfiguring/Compiling）、完成（BuildStatusDone，success 色）、失败（BuildStatusError，danger 色 + 英文原因），进行中与失败时附 BuildLogHint 指向日志页；编译中「开始编译」禁用并改显 BuildBtnCancelBuild（调 BuildHandle::request_cancel → kill_tree 整树终止）），原设置面板内的编译卡片
-- settings_panel: 应用设置（主题、语言、日志、自动更新等）
-- widgets: 可复用组件（rounded_button、toggle_trailing、nav_row、dialog_skeleton、segmented_width、R_CTL 圆角常量）
-- helper: WinUI 3 帮助按钮（question-circle 字形，悬停+点击气泡，try_icon 兜底）
-
-## WHERE TO LOOK
-
-| Task               | Location                     | Notes                  |
-|--------------------|------------------------------|------------------------|
-| 面板函数签名与路由约定        | mod.rs / app.rs（tab_selected） | 路由由 app.rs 控制；本目录只负责渲染 |
-| model_panel 标签解析规则 | model_panel::parse_tags()    | 按文件名分段着色               |
-| 预设分享/引入           | preset_share.rs              | ShareDecl/encode/decode/config_window |
-| 日志渲染（跨 server/rpc/build） | log_panel::render()     | LogSource trait 抽象         |
-| UI 组件（卡片/按钮/开关）   | widgets.rs                   | rounded_button/nav_row/dialog_skeleton 等 |
-| 帮助气泡按钮              | helper.rs                    | help_button/_small/_inline，iconflow question-circle |
+- shell_state.rs: 非持久化运行时 UI 状态（`ScreenMode`、`TransitionKind`、`NavPage`、`UiShellState`、日志版本缓存、搜索弹窗、下载 5s 警告/RPC 冲突/颜色选择状态）
+- workbench.rs: Figma 3.0 工作台主壳层（左侧 `250px` 品牌区与 25 字符自适应预设下拉 + 弹簧折叠导航；顶部 `123px` 渐隐顶栏 + 全局搜索 + 居中弹簧锚点跑马灯；右侧实时硬件遥测 + RPC/Server 启停切换；`1149x134` 细长滚动条；全局弹窗）
+- launch_screen.rs: 启动界面（居中 Logo 与状态动画点、预设选择、4K..1M 拖动档位、潮汐渐变呼吸背景、WebUI/停止/继续设置/查看日志过渡）
+- search_index.rs: 全局跨模块模糊搜索索引（覆盖所有页面、15+1 个参数卡片与核心 CLI flags，自动适配 KVMem 索引偏移）
+- presets_panel.rs: 预设列表（常用 / 引入临时分栏、卡片矩阵、内联重命名、12 色色标与 Hex 色表、分类复制/粘贴矩阵、新建/导入/分享/配置/Linux service/启动）
+- preset_share.rs: 无损 `LCP2-`（全量差异编码 + gzip + 解压上限保护，兼容 `LCP1-`）与 JSON 导出导入 + `share_window` / `config_window` / `decl_window`
+- server_panel.rs: llama-server 路径、分支/渠道/后端变体、下载/检查更新、网络/功能/API 安全与部署（4 张卡片，`render(...) -> Vec<f32>`）
+- rpc_panel.rs: ggml-rpc-server 路径/主机/端口/线程/设备与 3 秒节流目录缓存（2 张卡片）
+- model_panel.rs: 模型目录（2 秒目录扫描缓存）、GGUF 分片聚合与 tags、Details/Split/Merge（4 张卡片 + `render_for_dialog`）
+- params_panel.rs: 全 15+1 张参数卡片（含条件 KVMem 卡片、KV Cache / Max Context 测算、`--list-devices` 设备探针、Figma 滑块、`render_for_dialog`）
+- mcp_panel.rs: MCP 代理开关、Server 状态切换与 JSON 多行编辑器（+ `render_for_dialog`）
+- log_panel.rs: `render_server` / `render_rpc`（基于 `logs_if_changed` 实现零拷贝稳态刷新）/ `render_build` + 拖选越界自动滚动
+- launch_commands_panel.rs: Server / RPC 完整启动 CLI 换行预览与复制
+- build_panel.rs: 4 张编译卡片（环境检测、源码拉取、2 列 CMake 选项、命令预览与编译触发 + 跳转编译日志）
+- settings_panel.rs: 4 张设置卡片（通用与默认启动视图、6 套主题色与深浅色模式、调试与 Linux Systemd 服务（3s 探针缓存）、关于与自更新）
+- widgets.rs: Figma 3.0 基础组件（`figma_card`、`figma_toggle`、`figma_toggle_row`、`figma_input_box`、`figma_drag_value`、`figma_chip_group`、`figma_auto_pill`、`figma_dialog`、`figma_custom_scrollbar`、`figma_rail_*`、`paint_window_controls`）
+- helper.rs: 帮助 `[?]` 徽标转发入口
 
 ## CONVENTIONS
 
-- 路由由 app.rs 按 tab_selected(i18n key) 控制；本目录不直接管理标签切换。
-- 面板函数签名统一：fn ui(&mut Ui, settings: &mut AppSettings, lang: &Language)
-- 例外（允许额外参数）:
-    - model_panel: +&mut ServerManager, &mut RpcManager；FileMode(Main/Mmproj/DFlash)；auto_detect_model_dir / is_dflash_file()
-    - log_panel: ui() +&mut ServerManager（服务器日志）；rpc_ui() +&mut RpcManager（远程调用日志）；build_ui() +&mut BuildHandle（编译日志；经 BuildHandle::log() 读与 CloneHandle 共享的 build::BuildLog）
-    - presets_panel: +PresetShareUi, PresetConfigUi, &RpcManager, 启动结果通知；返回 PresetPanelRequest 交给 app.rs 执行
-    - build_panel: +&EnvCheckHandle, &CloneHandle, &BuildHandle（编译环境检测结果 + 源码克隆句柄 + 编译句柄）
-- 弹窗（Window）统一由 app.rs/presets_panel 每帧渲染入口调用，窗口内文本同样走 i18n；
-  深浅色自适应用 ui.visuals()，主题色填充用 accent + alpha 175（低饱和度规范）。
-- 内联测试: widgets.rs:897, model_panel.rs:210, preset_share.rs:1825, launch_commands_panel.rs:103, build_panel.rs（末尾 tests 模块：env 条目 git 判定、can_clone 门控与 can_build 门控——临时目录探测源码非空）。
+- 各工作台子页面统一导出 `render(...) -> Vec<f32>` 返回卡片顶部屏幕 `y` 坐标，供顶部居中弹簧锚点跑马灯与滚动高亮对齐。
+- 支持弹窗复用编辑的面板（`model_panel`、`params_panel`、`mcp_panel`）提供 `render_for_dialog`。
+- UI 面向文案通过 `i18n::t(Key, lang)`（或明确局部 zh/en 状态标注），严禁阻塞 UI 主线程。
+- 进程与后台生命周期严格由 `engine` / 各后台 `Handle` 管理；`Drop` 负责清理。
 
 ## ANTI-PATTERNS
 
-- UI文本必须通过 i18n::t(Key, lang)，禁止硬编码。
-- rfd: server/rpc面板 pick_file()，model面板 pick_folder()。
-- 直接调用进程启动/停止；所有生命周期操作走 engine（ServerManager/RpcManager）。
-- 面板中直接修改 AppSettings 持久化状态（应通过 app.rs 的 save()）
+- 直接使用旧版 `fluent_egui::winui` / `iconflow` 或硬编码每帧递归扫盘/spawn 命令
+- 面板内部私自阻塞主线程或绕过 `UiShellState` / `ServerManager` / `RpcManager` 启动子进程

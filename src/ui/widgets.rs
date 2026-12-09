@@ -1,937 +1,1134 @@
-//! 通用 UI 组件 —— 移植自 HTML 原型的设计语义
-//!
-//! 卡片、开关已改用 fluent-egui 的 WinUI 3 实现，配色与圆角由库接管，
-//! 圆角统一在 `crate::theme::apply_theme` 里覆写。图标取自 iconflow 的 Fluent UI
-//! 字体字形（见 `nav_icon_paint`），不再手写矢量路径。以下组件库中无等价物，故自绘：
-//!   - `nav_row`：选中态 accent-tint 背景 + accent 色文字，
-//!     对齐 HTML `.nav-item.active{color:var(--accent)}`
-//!   - `color_swatch` / `rounded_button`：`egui::Button` 配自定义 `.fill()`，
-//!     库的 FluentButton 只走主题色、AccentButton 亦不支持自定义填充
-//!   - `segmented` / `segmented_width`：库把选中态固定为 `card_bg`（浅主题下近白，
-//!     与轨道 `control_bg` 几乎同色而不可见）且不暴露任何覆盖入口，故自绘；
-//!     浅主题选中态改为 accent 浅色提亮，深色主题沿用库原样。
+#![allow(dead_code)]
 
+use crate::icons::{paint_chevron, paint_play_triangle, ChevronDir};
+use crate::motion::{anim_spring, lerp_color, scale_rect_about_center};
+use crate::theme::Palette;
 use egui::{
-    Align2, Color32, FontId, Painter, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
+    Align, Color32, CornerRadius, FontId, Id, Layout, Painter, Pos2, Rect, Response, Sense,
+    Stroke, Ui, Vec2,
 };
-use fluent_egui::winui::{self, FluentTheme};
 
-/// 库控件收 FluentTheme 枚举而非 egui::Theme，故从 dark_mode 推导。
-pub(crate) fn current_theme(ui: &Ui) -> FluentTheme {
-    if ui.visuals().dark_mode {
-        FluentTheme::Dark
+#[inline]
+fn hover_border_tint(pal: &Palette) -> Color32 {
+    if pal.dark {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 165)
     } else {
-        FluentTheme::Light
+        Color32::from_rgba_unmultiplied(0, 0, 0, 140)
     }
 }
 
-/// Accent 按钮（禁用态自绘）。
-/// fluent-egui 0.1.1 的禁用 accent 按钮用中性填充 control_bg×0.6（明亮主题下近白）
-/// + 浅灰文字 text_disabled，在白色弹窗背景上整体不可见，且无覆盖入口；
-/// 禁用时改自绘半透明 accent 填充 + 1px 边框（WinUI 禁用 accent 语义），
-/// 启用态直接走库的 AccentButton。返回是否被点击（禁用恒 false）。
-pub fn accent_button(ui: &mut Ui, text: &str, enabled: bool) -> bool {
-    if enabled {
-        return ui.add(winui::AccentButton::new(text)).clicked();
+/// Figma `37x18 r:9` 胶囊开关
+pub fn figma_toggle(ui: &mut Ui, id: Id, on: &mut bool, pal: &Palette) -> bool {
+    let desired = Vec2::new(37.0, 18.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
     }
-    let p = winui::palette(current_theme(ui));
-    let font_id = egui::TextStyle::Button.resolve(ui.style());
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_string(), font_id, p.text_disabled);
-    // 几何与 FluentButton 一致：min_width(0) 时宽 = 文字宽 + 24，高 32
-    let raw_w = galley.size().x + 24.0;
-    let avail_w = ui.available_width();
-    let width = if avail_w > 0.0 {
-        raw_w.min(avail_w)
-    } else {
-        raw_w
-    };
-    let (rect, _response) = ui.allocate_exact_size(egui::vec2(width, 32.0), Sense::hover());
-    // 51% 不透明 accent 填充：明亮/深色主题下均与背景形成可辨识的按钮体
-    let fill = Color32::from_rgba_unmultiplied(p.accent.r(), p.accent.g(), p.accent.b(), 130);
-    ui.painter().rect(
-        rect,
-        4.0,
-        fill,
-        Stroke::new(1.0, p.control_border),
-        StrokeKind::Inside,
-    );
-    // 文字位置与 FluentButton 一致（TEXT_Y_NUDGE = -0.5）
-    ui.painter().galley(
-        Pos2::new(
-            rect.min.x + (width - galley.size().x) * 0.5,
-            rect.center().y - galley.size().y * 0.5 - 0.5,
-        ),
-        galley,
-        p.text_disabled,
-    );
-    false
-}
 
-// ──── 自绘组件的尺寸常量 ────
-
-/// rounded_button 的圆角 = 6px（比 HTML --radius-ctl:8px 更方正，用户明确要求）。
-/// 其余控件的圆角由 fluent-egui 提供，并在 `crate::theme::apply_theme` 里覆写。
-pub const R_CTL: f32 = 6.0;
-/// nav_row 的圆角 = 6px
-pub const R_NAV: f32 = 6.0;
-
-// ──── 侧边栏图标 ────
-
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum NavIcon {
-    Server,
-    Rpc,
-    Model,
-    Params,
-    Mcp,
-    Log,
-    RpcLog,
-    Commands,
-    Presets,
-    Build,
-    BuildLog,
-    Settings,
-}
-
-// ──── 卡片容器 ────
-
-/// 卡片：标题行（标题居左、可选附加组件右对齐）+ 分隔线 + 内容。
-/// 边框、圆角与内边距由 `winui::card_frame` 提供（WinUI 3 标准的 4px 圆角）。
-pub fn card<R>(
-    ui: &mut Ui,
-    title: &str,
-    accent: Color32,
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    card_with_header(ui, title, accent, |_| {}, add_contents)
-}
-
-/// 卡片（标题行右侧可附加组件，如操作按钮）。
-/// 布局与 `card` 完全一致：标题居左、附加组件右对齐到标题行最右。
-pub fn card_with_header<R>(
-    ui: &mut Ui,
-    title: &str,
-    _accent: Color32,
-    header: impl FnOnce(&mut Ui),
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    card_with_header_notice(ui, title, _accent, None, header, add_contents)
-}
-
-/// 卡片变体：标题右边紧跟一条状态通知（如预设启动成功/失败）。
-/// `notice` = Some((是否成功, 消息))；成功绿色 ✓、失败用主题错误色 ✕。
-pub fn card_with_header_notice<R>(
-    ui: &mut Ui,
-    title: &str,
-    _accent: Color32,
-    notice: Option<(bool, &str)>,
-    header: impl FnOnce(&mut Ui),
-    add_contents: impl FnOnce(&mut Ui) -> R,
-) -> R {
-    winui::card_frame(current_theme(ui))
-        .outer_margin(egui::Margin::symmetric(0, 0))
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 12.0;
-            ui.horizontal(|ui| {
-                ui.label(title);
-                // 标题右侧紧跟的状态通知（显式颜色，随成败切换）
-                if let Some((ok, msg)) = notice {
-                    let p = winui::palette(current_theme(ui));
-                    let color = if ok { p.success } else { p.danger };
-                    ui.label(
-                        egui::RichText::new(format!("{} {}", if ok { "✓" } else { "✕" }, msg))
-                            .color(color),
-                    );
-                }
-                // 附加组件右对齐到标题行最右
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), header);
-            });
-            ui.separator();
-            ui.add_space(4.0);
-            let result = add_contents(ui);
-            ui.add_space(4.0);
-            result
-        })
-        .inner
-}
-
-// ──── WinUI 3 模态对话框 ────
-
-/// `dialog` / `dialog_with_side_panel` 的共享骨架（抽取自原 `dialog`，两个公开函数共用，避免各自漂移）：
-/// Modal（暗色遮罩）+ 卡片框（card_bg 填充、1px card_border 描边、6px 圆角、弹窗阴影）
-/// + 56px 标题栏（右对齐 32×32 关闭按钮）+ 标题下方 1px 分隔线
-/// + 主体区（高度 = 总高 - 标题栏 - 60 底部按钮区预留）
-/// + footer 上方 1px 分隔线 + 通栏 footer（Margin::symmetric(24, 14)）。
-///
-/// - `body` 接收标题分隔线之后的 ui、主体区高度与对话框 Id（供内部 ScrollArea 做 id_salt）；
-///   内容布局由 body 自行完成：无侧栏版是 24px 内边距的滚动区，带侧栏版是左侧定宽栏
-///   + 1px 竖直分隔线 + 右侧滚动区。
-/// - `footer` 是底部按钮区；返回 true 表示该对话框应关闭。
-///
-/// 返回 true 表示应关闭（点了 × / 按 Esc / 点了遮罩 / footer 返回 true）。
-///
-/// 基于 `egui::Modal` 构建：居中、不可拖动、不可调整大小（WinUI3 ContentDialog
-/// 语义），几何与配色对齐 fluent-egui 的 `ContentDialog`，仅圆角统一为 6px
-/// （`crate::theme::apply_theme` 对全局圆角的覆写）。
-fn dialog_skeleton<B, F>(
-    ctx: &egui::Context,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    title: &str,
-    width: f32,
-    max_height: f32,
-    body: B,
-    footer: F,
-) -> bool
-where
-    B: FnOnce(&mut egui::Ui, f32, egui::Id),
-    F: FnOnce(&mut egui::Ui) -> bool,
-{
-    let id = egui::Id::new(id_salt);
-    // 库控件收 FluentTheme 枚举而非 egui::Theme，故从 dark_mode 推导
-    let theme = if ctx.theme() == egui::Theme::Dark {
-        FluentTheme::Dark
-    } else {
-        FluentTheme::Light
-    };
-    let p = winui::palette(theme);
-
-    // 宽度夹到屏幕内（与库 ContentDialog 相同，下限 160）
-    let max_w = (ctx.content_rect().width() - 32.0).max(160.0);
-    let width = width.clamp(160.0_f32.min(max_w), max_w);
-    // 整体高度同样夹到屏幕内；标题栏为动态高度（最小 18+32=50），按 标题栏 + 60 底部按钮区至少 114 预留
-    let max_avail_h = (ctx.content_rect().height() - 32.0).max(114.0);
-    let max_h = max_height.clamp(114.0_f32.min(max_avail_h), max_avail_h);
-
-    let frame = egui::Frame::new()
-        .fill(p.card_bg)
-        .stroke(egui::Stroke::new(1.0, p.card_border))
-        .corner_radius(6)
-        .shadow(egui::epaint::Shadow {
-            offset: [0, 8],
-            blur: 32,
-            spread: 0,
-            color: p.shadow,
-        });
-
-    let mut close_clicked = false;
-    let modal = egui::Modal::new(id)
-        .backdrop_color(Color32::from_black_alpha(if theme.is_dark() {
-            105
+    let t = anim_spring(ui.ctx(), id.with("t"), if *on { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+    let press_t = anim_spring(
+        ui.ctx(),
+        id.with("p"),
+        if resp.is_pointer_button_down_on() {
+            1.0
         } else {
-            58
-        }))
-        .frame(frame)
-        .show(ctx, |ui| {
-            ui.set_width(width);
-            // 标题栏（WinUI3 官方度量）：上边距 18、左右边距 24、下边距 0（紧贴分隔线）
-            let title_font = FontId::proportional(20.0);
-            let title_row_h = ui.fonts_mut(|f| f.row_height(&title_font));
-            // 行高至少容纳 32x32 关闭按钮；上下各 12px 内边距（合计 24 → 标题栏高 56，与官方 MaxHeight 一致），标题与按钮因此垂直居中
-            let title_row_h = title_row_h.max(32.0);
-            let header_h = title_row_h + 24.0;
-            let (header_rect, _) =
-                ui.allocate_exact_size(Vec2::new(width, header_h), Sense::hover());
-            let title_center_y = header_rect.top() + header_h / 2.0;
-            ui.painter().text(
-                Pos2::new(header_rect.left() + 24.0, title_center_y),
-                Align2::LEFT_CENTER,
-                title,
-                title_font,
-                p.text_primary,
-            );
-            let close_rect = Rect::from_center_size(
-                Pos2::new(header_rect.right() - 24.0 - 16.0, title_center_y),
-                Vec2::splat(32.0),
-            );
-            let close_resp = ui.interact(close_rect, id.with("close"), Sense::click());
-            if close_resp.clicked() {
-                close_clicked = true;
-            }
-            ui.painter().rect_filled(
-                close_rect,
-                4,
-                if close_resp.hovered() {
-                    p.subtle_hover
-                } else {
-                    Color32::TRANSPARENT
-                },
-            );
-            ui.painter().text(
-                close_rect.center(),
-                Align2::CENTER_CENTER,
-                winui::FluentIcon::Close.glyph(),
-                winui::icon_font_id(14.0),
-                p.text_primary,
-            );
-            // 标题栏下方 1px 分隔线
-            ui.painter().line_segment(
-                [
-                    Pos2::new(ui.min_rect().left(), ui.cursor().top()),
-                    Pos2::new(ui.min_rect().right(), ui.cursor().top()),
-                ],
-                egui::Stroke::new(1.0, p.card_border),
-            );
-            // 主体区：高度 = 总高 - 标题栏(动态) - 60(底部按钮区预留)
-            let body_h = (max_h - header_h - 60.0).max(60.0);
-            body(ui, body_h, id);
-            // 底部按钮区：分隔线 + Margin::symmetric(24, 14) 内边距（WinUI3 官方左右内边距 24）
-            ui.painter().line_segment(
-                [
-                    Pos2::new(ui.min_rect().left(), ui.cursor().top()),
-                    Pos2::new(ui.min_rect().right(), ui.cursor().top()),
-                ],
-                egui::Stroke::new(1.0, p.card_border),
-            );
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(24, 14))
-                .show(ui, |ui| {
-                    // 减去左右各 24px 内边距：必须与上方 Frame 的 margin 同步，否则内容区挤不下会溢出撑宽弹窗
-                    ui.set_min_width(width - 48.0);
-                    footer(ui)
-                })
-                .inner
-        });
-
-    // should_close() 已覆盖遮罩点击与 Esc（仅顶层且无弹层时消费一次 Esc）
-    close_clicked || modal.inner || modal.should_close()
-}
-
-/// 渲染一个 WinUI3 风格模态对话框（居中 + 遮罩阻断底层输入）。
-/// - `title`：已 i18n 化的标题文本（调用方负责 t(Key, lang)）
-/// - `width`：固定宽度（会被夹到屏幕内）
-/// - `max_height`：整个对话框的最大高度（会被夹到屏幕内）
-/// - `content`：中央内容区，超出高度时内部纵向滚动；第二参数为内容区可用高度（已扣除内边距），调用方可据此将控件撑满
-/// - `footer`：底部按钮区；返回 true 表示该对话框应关闭
-///
-/// 返回 true 表示应关闭（点了 × / 按 Esc / 点了遮罩 / footer 返回 true）
-///
-/// 基于 `egui::Modal` 构建：居中、不可拖动、不可调整大小（WinUI3 ContentDialog
-/// 语义），几何与配色对齐 fluent-egui 的 `ContentDialog`，仅圆角统一为 6px
-/// （`crate::theme::apply_theme` 对全局圆角的覆写）。
-pub fn dialog<C, F>(
-    ctx: &egui::Context,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    title: &str,
-    width: f32,
-    max_height: f32,
-    content: C,
-    footer: F,
-) -> bool
-where
-    C: FnOnce(&mut egui::Ui, f32),
-    F: FnOnce(&mut egui::Ui) -> bool,
-{
-    dialog_skeleton(
-        ctx,
-        id_salt,
-        title,
-        width,
-        max_height,
-        |ui, body_h, id| {
-            // 内容区：WinUI3 官方左右内边距 24 + 上下内边距 12；超出 content_view_h 时内部纵向滚动
-            // 视口高度 = 总高 - 标题栏(动态) - 60(底部按钮区预留) - 24(内容区垂直内边距)
-            let content_view_h = (body_h - 24.0).max(80.0);
-            egui::Frame::new()
-                .inner_margin(egui::Margin::symmetric(24, 12))
-                .show(ui, |ui| {
-                    // 浮动滚动条不占布局宽度（默认滚动条会吃掉右侧 10px），保证左右内边距严格对称
-                    ui.style_mut().spacing.scroll = egui::style::ScrollStyle::floating();
-                    egui::ScrollArea::vertical()
-                        .id_salt(id)
-                        .auto_shrink([false, false])
-                        .max_height(content_view_h)
-                        .show(ui, |ui| {
-                            // 短内容也占满整个视口
-                            ui.set_min_height(content_view_h);
-                            content(ui, content_view_h);
-                        });
-                });
+            0.0
         },
-        footer,
-    )
-}
-
-/// `dialog` 的带可选左侧面板变体。
-///
-/// 布局：56px 标题栏 + 分隔线，然后左侧定宽（`side_width`）侧栏（占满主体区高度，
-/// 需要时内部纵向滚动）+ 1px 竖直分隔线（card_border）+ 右侧内容区（24px 水平内边距，
-/// 内部纵向滚动），最底部是通栏按钮区（同时位于侧栏与内容区之下）。
-/// - `side_width`：侧栏固定宽度
-/// - `side`：侧栏内容；接收侧栏 ui（已含内边距，占满主体区高度，超出时内部纵向滚动）
-/// - 其余参数与行为同 `dialog`。
-#[allow(clippy::too_many_arguments)]
-pub fn dialog_with_side_panel<C, S, F>(
-    ctx: &egui::Context,
-    id_salt: impl std::hash::Hash + std::fmt::Debug,
-    title: &str,
-    width: f32,
-    side_width: f32,
-    max_height: f32,
-    content: C,
-    side: S,
-    footer: F,
-) -> bool
-where
-    C: FnOnce(&mut egui::Ui, f32),
-    S: FnOnce(&mut egui::Ui),
-    F: FnOnce(&mut egui::Ui) -> bool,
-{
-    dialog_skeleton(
-        ctx,
-        id_salt,
-        title,
-        width,
-        max_height,
-        |ui, body_h, id| {
-            // 内容区视口高度（与无侧栏版同式：主体高 - 上下各 12 内边距）
-            let content_view_h = (body_h - 24.0).max(80.0);
-            // 侧栏内部高度（主体高 - 上下各 8 内边距）
-            let side_inner_h = (body_h - 16.0).max(40.0);
-            // 库控件收 FluentTheme 枚举而非 egui::Theme，故从 dark_mode 推导（取分隔线颜色）
-            let theme = if ctx.theme() == egui::Theme::Dark {
-                FluentTheme::Dark
-            } else {
-                FluentTheme::Light
-            };
-            let p = winui::palette(theme);
-            let body_origin = ui.min_rect().min;
-            ui.horizontal(|ui| {
-                // 侧栏与内容区之间不留间距：分隔线恰好落在两者边界上
-                ui.spacing_mut().item_spacing.x = 0.0;
-                // 左侧栏：固定宽 side_width、占满主体区高度，内部纵向滚动（与内容区同等处理）
-                ui.allocate_ui_with_layout(
-                    Vec2::new(side_width, body_h),
-                    egui::Layout::top_down(egui::Align::LEFT),
-                    |side_ui| {
-                        egui::Frame::new()
-                            .inner_margin(egui::Margin::symmetric(12, 8))
-                            .show(side_ui, |side_ui| {
-                                side_ui.style_mut().spacing.scroll =
-                                    egui::style::ScrollStyle::floating();
-                                egui::ScrollArea::vertical()
-                                    .id_salt(id.with("side"))
-                                    .auto_shrink([false, false])
-                                    .max_height(side_inner_h)
-                                    .show(side_ui, |side_ui| {
-                                        side_ui.set_min_height(side_inner_h);
-                                        side(side_ui);
-                                    });
-                            });
-                    },
-                );
-                // 侧栏与内容区之间的 1px 竖直分隔线（贯穿主体区全高）
-                let divider_x = body_origin.x + side_width;
-                ui.painter().line_segment(
-                    [
-                        Pos2::new(divider_x, body_origin.y),
-                        Pos2::new(divider_x, body_origin.y + body_h),
-                    ],
-                    egui::Stroke::new(1.0, p.card_border),
-                );
-                // 右侧内容区：24px 水平内边距 + 内部纵向滚动（与无侧栏版一致）
-                egui::Frame::new()
-                    .inner_margin(egui::Margin::symmetric(24, 12))
-                    .show(ui, |ui| {
-                        ui.style_mut().spacing.scroll = egui::style::ScrollStyle::floating();
-                        egui::ScrollArea::vertical()
-                            .id_salt(id)
-                            .auto_shrink([false, false])
-                            .max_height(content_view_h)
-                            .show(ui, |ui| {
-                                ui.set_min_height(content_view_h);
-                                content(ui, content_view_h);
-                            });
-                    });
-            });
-        },
-        footer,
-    )
-}
-
-// ──── WinUI 3 开关 ────
-
-/// 标签在左、开关靠右（供 KV 缓存配置等整行选项使用）。
-pub fn toggle_trailing(ui: &mut Ui, on: &mut bool, label: &str, _accent: Color32) -> bool {
-    ui.add(winui::ToggleSwitch::new(on).label(label)).changed()
-}
-
-/// 开关在左、标签在右。
-pub fn toggle(ui: &mut Ui, on: &mut bool, label: &str, _accent: Color32) -> bool {
-    let mut changed = false;
-    ui.horizontal(|ui| {
-        changed = ui.add(winui::ToggleSwitch::new(on)).changed();
-        ui.label(label);
-    });
-    changed
-}
-
-// ──── 分段控件 ────
-
-/// 分段控件，宽度按选项文本自适应（等价于 `segmented_width(.., 0.0)`）。
-/// 修复库内默认 280px 固定宽度裁切长文案的问题。
-pub fn segmented(ui: &mut Ui, options: &[&str], selected: &mut usize, _accent: Color32) -> bool {
-    segmented_width(ui, options, selected, _accent, 0.0)
-}
-
-/// 分段控件（可指定整体宽度）。自绘实现，几何/交互/动画/焦点行为对齐
-/// fluent-egui 的 `SegmentedControl`，仅浅主题选中态配色不同。
-///
-/// `width > 0.0` 为固定宽度；`width <= 0.0` 时按选项文本自适应，
-/// 并以 280px（库内默认宽度）为下限——短文案保持统一 280px，
-/// 仅长文案（如 `deepseek-legacy`）才撑宽，避免被裁切。
-pub fn segmented_width(
-    ui: &mut Ui,
-    options: &[&str],
-    selected: &mut usize,
-    accent: Color32,
-    width: f32,
-) -> bool {
-    let before = *selected;
-    let p = winui::palette(current_theme(ui));
-    let count = options.len().max(1);
-    let normalized = if options.is_empty() {
-        0
-    } else {
-        (*selected).min(count - 1)
-    };
-    let normalized_changed = !options.is_empty() && *selected != normalized;
-    *selected = normalized;
-
-    let w = if width > 0.0 {
-        width
-    } else {
-        fit_segmented_width(ui, options).max(280.0)
-    };
-    let avail = ui.available_width().max(0.0);
-    let w = if avail > 0.0 { w.min(avail) } else { w };
-    let (rect, mut response) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
-    if normalized_changed {
-        response.mark_changed();
-    }
-    if ui.is_enabled() && response.has_focus() {
-        if ui.input(|i| i.key_pressed(egui::Key::ArrowRight)) && *selected + 1 < count {
-            *selected += 1;
-            response.mark_changed();
-        } else if ui.input(|i| i.key_pressed(egui::Key::ArrowLeft)) && *selected > 0 {
-            *selected -= 1;
-            response.mark_changed();
-        }
-    }
-
-    ui.painter().rect(
-        rect,
-        6,
-        p.control_bg,
-        Stroke::new(1.0, p.control_border),
-        StrokeKind::Inside,
     );
-    if ui.is_enabled() && response.has_focus() {
-        ui.painter().rect_stroke(
-            rect.expand(1.0),
-            egui::CornerRadius::same(6),
-            Stroke::new(2.0, accent),
-            StrokeKind::Outside,
-        );
-    }
 
-    let segment_width = rect.width() / count as f32;
-
-    // 浅主题：库的选中态 `card_bg`（近白）压 `control_bg`（近白）不可见，且库不暴露
-    // 覆盖入口，故改绘 accent 浅色（t=0.80 填充、t=0.60 描边）；深色主题沿用库原样。
-    let (pill_fill, pill_border) = if ui.visuals().dark_mode {
-        (p.card_bg, p.card_border)
-    } else {
-        (
-            crate::theme::lighten_accent(accent, 0.80),
-            crate::theme::lighten_accent(accent, 0.60),
-        )
-    };
-    if !options.is_empty() {
-        let animated_index = ui.ctx().animate_value_with_time(
-            response.id.with("selection"),
-            *selected as f32,
-            ui.style().animation_time,
-        );
-        let selected_rect = Rect::from_min_size(
-            Pos2::new(
-                rect.left() + animated_index * segment_width + 3.0,
-                rect.top() + 3.0,
-            ),
-            Vec2::new(
-                (segment_width - 6.0).max(0.0),
-                (rect.height() - 6.0).max(0.0),
-            ),
-        );
-        ui.painter().rect(
-            selected_rect,
-            4,
-            pill_fill,
-            Stroke::new(1.0, pill_border),
-            StrokeKind::Inside,
-        );
-    }
-
-    for (index, label) in options.iter().enumerate() {
-        let segment = Rect::from_min_size(
-            Pos2::new(rect.left() + index as f32 * segment_width, rect.top()),
-            Vec2::new(segment_width, rect.height()),
-        );
-        let item_response = ui.interact(segment, response.id.with(index), Sense::click());
-        if item_response.clicked() && *selected != index {
-            *selected = index;
-            response.mark_changed();
-        }
-        response |= item_response;
-        let seg_clip = segment.shrink2(Vec2::new(2.0, 1.0));
-        if seg_clip.is_positive() {
-            ui.painter()
-                .with_clip_rect(seg_clip.intersect(ui.clip_rect()))
-                .text(
-                    segment.center() + Vec2::new(0.0, -0.5),
-                    Align2::CENTER_CENTER,
-                    label,
-                    egui::TextStyle::Button.resolve(ui.style()),
-                    p.text_primary,
-                );
-        }
-    }
-    *selected != before
-}
-
-/// 依据各选项文本宽度估算分段控件整体宽度（每段 = 最长文本 + 左右内边距）。
-fn fit_segmented_width(ui: &Ui, options: &[&str]) -> f32 {
-    if options.is_empty() {
-        return 0.0;
-    }
-    let font = egui::TextStyle::Button.resolve(ui.style());
-    let max_text_w = options
-        .iter()
-        .map(|label| {
-            ui.painter()
-                .layout_no_wrap((*label).to_owned(), font.clone(), Color32::WHITE)
-                .size()
-                .x
-        })
-        .fold(0.0_f32, f32::max);
-    // 每段：文本宽 + 左右各 8px 内边距（库内每段再内缩 2px，留足余量）
-    let seg_w = max_text_w + 16.0;
-    seg_w * options.len() as f32
-}
-
-// ──── 状态点 ────
-
-pub fn status_dot(ui: &mut Ui, color: Color32) -> egui::Response {
-    // 放大：14×14（原 10×10），更醒目
-    let (resp, painter) = ui.allocate_painter(Vec2::new(14.0, 14.0), Sense::hover());
-    painter.circle_filled(resp.rect.center(), 7.0, color);
-    resp
-}
-
-// ──── 侧边栏导航行 ────
-
-/// 导航行：图标 + 文字
-///
-/// 对齐 HTML `.nav-item`：
-/// - 选中态：accent-tint 背景 + **accent 色文字**（不是白色！HTML: `.nav-item.active{color:var(--accent)}`）
-/// - 左侧竖条指示器（HTML `::before` 伪元素）
-/// - 选中态额外圆点标记（对齐用户截图7的 HTML 版本效果）
-/// - 未选中：透明背景 + 次要文字色
-pub fn nav_row(
-    ui: &mut Ui,
-    icon: NavIcon,
-    label: &str,
-    selected: bool,
-    accent: Color32,
-) -> Response {
-    // 高度对齐 HTML .nav-item（padding 9px + 图标 18px ≈ 36）
-    let height = 36.0;
-    let available_width = ui.available_width();
-    let (id, rect) = ui.allocate_space(Vec2::new(available_width, height));
-    let resp = ui.interact(rect, id, Sense::click());
+    let bg = lerp_color(pal.bg_input, pal.accent, t);
+    let border_alpha = ((1.0 - t) * 92.0).round() as u8;
     let painter = ui.painter();
-
-    // ── 水平内边距：对齐 HTML 原型 ──
-    // 选中背景与左侧竖条与侧边栏边缘留 6px 呼吸空间，图标/文字在内部排版。
-    // 点击区域保持整行宽度（用户体验更好）。
-    let h_pad = 6.0;
-    let inner = Rect::from_min_max(
-        Pos2::new(rect.left() + h_pad, rect.top()),
-        Pos2::new(rect.right() - h_pad, rect.bottom()),
-    );
-
-    // 背景（使用内缩区域，边缘不贴侧边栏）
-    let bg = if selected {
-        // accent-tint: rgba(accent, 0.22) — 对应 HTML --accent-tint
-        Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 56)
-    } else if resp.hovered() {
-        if ui.visuals().dark_mode {
-            // WinUI3 SubtleHover rgba(255,255,255,15) 合成到面板底 #2B2B2B
-            Color32::from_rgb(56, 56, 56) // #383838
-        } else {
-            // WinUI3 SubtleHover rgba(0,0,0,9) 合成到面板底 #FFFFFF
-            Color32::from_rgb(246, 246, 246) // #F6F6F6
-        }
-    } else {
-        Color32::TRANSPARENT
-    };
-    painter.rect_filled(inner, R_NAV, bg);
-
-    // 左侧竖条（仅选中态，位于整行最左边缘，与选中背景框分离）
-    // 对齐 HTML `.nav-item.active::before{left:-10px}` —— 竖条在导航项 padding 之外。
-    if selected {
-        let bar = Rect::from_min_size(
-            Pos2::new(rect.left(), rect.top() + 6.0),
-            Vec2::new(3.0, rect.height() - 12.0),
+    painter.rect_filled(rect, CornerRadius::same(9), bg);
+    if border_alpha > 2 {
+        let base_rgb = if pal.dark { 255 } else { 0 };
+        painter.rect_stroke(
+            rect,
+            CornerRadius::same(9),
+            Stroke::new(
+                1.0,
+                Color32::from_rgba_unmultiplied(base_rgb, base_rgb, base_rgb, border_alpha),
+            ),
+            egui::StrokeKind::Inside,
         );
-        painter.rect_filled(bar, 1.5, accent);
     }
 
-    // 图标尺寸对齐 HTML .nav-item .ico（18px）
-    let icon_size = 18.0;
-    // 对齐 HTML .nav-item：未选中=次要灰(text-secondary)，悬停=主文本色，选中=强调色。
-    // 图标颜色与文字保持一致（HTML 图标继承 currentColor）。
-    let idle = ui.visuals().weak_text_color();
-    let hovered = ui.visuals().text_color();
-    let icon_color = if selected {
-        accent
-    } else if resp.hovered() {
-        hovered
-    } else {
-        idle
-    };
+    let knob_w = 12.0 + press_t * 2.5;
+    let knob_x = rect.left() + 3.0 + t * (rect.width() - 6.0 - knob_w);
+    let knob_rect = Rect::from_min_size(Pos2::new(knob_x, rect.top() + 3.0), Vec2::new(knob_w, 12.0));
+    painter.rect_filled(knob_rect, CornerRadius::same(6), pal.knob);
 
-    // 图标起始 X（inner 左边缘 + 8px 间距，与竖条/侧边栏边缘充分分离）
-    let icon_start_x = inner.left() + 8.0;
-
-    let icon_rect = Rect::from_min_size(
-        Pos2::new(icon_start_x, rect.center().y - icon_size / 2.0),
-        Vec2::new(icon_size, icon_size),
-    );
-    nav_icon_paint(painter, icon_rect, icon, icon_color);
-
-    // 文字 —— 选中时用 accent 色（对齐 HTML .nav-item.active{color:var(--accent)}）；
-    // 与图标共用同一套配色逻辑（idle 次要灰 / hover 主文本 / selected accent）。
-    let text_pos = Pos2::new(icon_start_x + icon_size + 8.0, rect.center().y);
-    let label_color = icon_color;
-    // 稍小的字体让侧边栏更精致
-    painter.text(
-        text_pos,
-        Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(13.0),
-        label_color,
-    );
-
-    resp
-}
-
-// ──── 主题切换按钮（双态：sun / moon）────
-
-pub fn theme_toggle_button(ui: &mut Ui, dark: bool, _accent: Color32) -> bool {
-    let size = 24.0_f32;
-    let (resp, painter) = ui.allocate_painter(Vec2::new(size, size), Sense::click());
-    let r = resp.rect;
-    let cx = r.center().x;
-    let cy = r.center().y;
-    let icon_color = ui.visuals().text_color();
-    if dark {
-        let moon_r = size * 0.34;
-        let notch_r = moon_r * 0.85;
-        let moon_cx = cx - size * 0.03;
-        let notch_offset_x = size * 0.17;
-        let notch_offset_y = size * 0.08;
-        painter.circle_filled(Pos2::new(moon_cx, cy), moon_r, icon_color);
-        painter.circle_filled(
-            Pos2::new(moon_cx + notch_offset_x, cy - notch_offset_y),
-            notch_r,
-            ui.visuals().window_fill,
-        );
-    } else {
-        let sun_r = size * 0.30;
-        let ray_len = size * 0.13;
-        let ray_w = 1.8_f32;
-        painter.circle_filled(r.center(), sun_r, icon_color);
-        for i in 0..8 {
-            let angle = i as f32 * std::f32::consts::TAU / 8.0;
-            let inner_dist = sun_r + size * 0.06;
-            let outer_dist = inner_dist + ray_len;
-            let p1 = Pos2::new(cx + angle.cos() * inner_dist, cy + angle.sin() * inner_dist);
-            let p2 = Pos2::new(cx + angle.cos() * outer_dist, cy + angle.sin() * outer_dist);
-            painter.line_segment([p1, p2], Stroke::new(ray_w, icon_color));
-        }
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     resp.clicked()
 }
 
-// ──── 主题色选择器圆圈 ────
-
-/// 主题色选择器的单个色块。
-/// - 未选中：纯色圆形
-/// - 选中：内部白色勾（无外环高亮）
-pub fn color_swatch(
-    ui: &mut Ui,
-    color: Color32,
-    selected: bool,
-    accent_for_check: bool,
-) -> Response {
-    let size = 30.0_f32;
-    let (resp, painter) = ui.allocate_painter(Vec2::new(size, size), Sense::click());
-    let center = resp.rect.center();
-    let radius = size / 2.0 - 2.0;
-
-    // 填充圆形
-    painter.circle_filled(center, radius, color);
-
-    if selected {
-        // 白色勾 ✓（深色色块用白勾；浅色色块用深勾——这里统一白色+阴影模拟）
-        let check_color = if accent_for_check {
-            Color32::WHITE
-        } else {
-            Color32::from_black_alpha(180)
-        };
-        let s = Stroke::new(2.0_f32, check_color);
-        // 画 ✓ 形状
-        let arm1_start = Pos2::new(center.x - 5.0, center.y - 1.0);
-        let arm1_end = Pos2::new(center.x - 1.5, center.y + 4.0);
-        let arm2_end = Pos2::new(center.x + 6.0, center.y - 5.0);
-        painter.line_segment([arm1_start, arm1_end], s);
-        painter.line_segment([arm1_end, arm2_end], s);
+/// 启动页 `35x17 r:6` 开关
+pub fn figma_launch_toggle(ui: &mut Ui, id: Id, on: &mut bool, pal: &Palette) -> bool {
+    let desired = Vec2::new(35.0, 17.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
     }
+    let t = anim_spring(ui.ctx(), id, if *on { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+    let bg = lerp_color(pal.launch_control, pal.accent, t);
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(6), bg);
+    let kx = rect.left() + 3.0 + t * (rect.width() - 6.0 - 11.0);
+    let kr = Rect::from_min_size(Pos2::new(kx, rect.top() + 3.0), Vec2::new(11.0, 11.0));
+    p.rect_filled(kr, CornerRadius::same(6), Color32::WHITE);
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
 
+/// `17x17 r:4` `[？]` 悬停提示徽标
+pub fn figma_help_badge(ui: &mut Ui, tooltip: &str, pal: &Palette) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(17.0), Sense::hover());
+    let bg = if resp.hovered() {
+        pal.bg_hover
+    } else {
+        Color32::TRANSPARENT
+    };
+    let border = if resp.hovered() {
+        pal.accent
+    } else {
+        pal.border_help
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, CornerRadius::same(4), bg);
+    p.rect_stroke(
+        rect,
+        CornerRadius::same(4),
+        Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    p.text(
+        rect.center() + Vec2::new(0.5, 0.0),
+        egui::Align2::CENTER_CENTER,
+        "?",
+        FontId::proportional(11.0),
+        if resp.hovered() {
+            pal.text_primary
+        } else {
+            pal.text_muted
+        },
+    );
+    resp.on_hover_text(tooltip);
+}
+
+/// 字段标签行（13.5px + 可选 `[？]`）
+pub fn figma_field_header(ui: &mut Ui, label: &str, help: Option<&str>, pal: &Palette) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(
+            egui::RichText::new(label)
+                .size(13.5)
+                .color(pal.text_soft),
+        );
+        if let Some(tip) = help {
+            figma_help_badge(ui, tip, pal);
+        }
+    });
+}
+
+/// `r:11` 文本输入框（背景铺底 + 焦点强调描边）
+pub fn figma_input_box(
+    ui: &mut Ui,
+    id: Id,
+    text: &mut String,
+    width: f32,
+    hint: &str,
+    pal: &Palette,
+) -> bool {
+    let height = 31.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let focused_prev = ui.ctx().memory(|m| m.has_focus(id));
+    let focus_t =
+        anim_spring(ui.ctx(), id.with("f"), if focused_prev { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+
+    let border = lerp_color(pal.border_input, pal.accent, focus_t);
+    ui.painter().rect_filled(rect, CornerRadius::same(11), pal.bg_input);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(11),
+        Stroke::new(1.0 + 0.35 * focus_t, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let inner_rect = rect.shrink2(Vec2::new(11.0, 4.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let resp = child.add_sized(
+        inner_rect.size(),
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .hint_text(egui::RichText::new(hint).size(13.0).color(pal.text_dim))
+            .font(FontId::proportional(13.5))
+            .text_color(pal.text_primary)
+            .frame(egui::Frame::NONE),
+    );
+    if resp.hovered() && !focused_prev {
+        ui.painter().rect_stroke(
+            rect,
+            CornerRadius::same(11),
+            Stroke::new(1.0, hover_border_tint(pal)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp.changed()
+}
+
+/// 密码 / 密钥单行输入框（掩码显示）
+pub fn figma_password_box(
+    ui: &mut Ui,
+    id: Id,
+    text: &mut String,
+    width: f32,
+    hint: &str,
+    pal: &Palette,
+) -> bool {
+    let height = 31.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    let focused_prev = ui.ctx().memory(|m| m.has_focus(id));
+    let focus_t =
+        anim_spring(ui.ctx(), id.with("f"), if focused_prev { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+
+    let border = lerp_color(pal.border_input, pal.accent, focus_t);
+    ui.painter().rect_filled(rect, CornerRadius::same(11), pal.bg_input);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(11),
+        Stroke::new(1.0 + 0.35 * focus_t, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let inner_rect = rect.shrink2(Vec2::new(11.0, 4.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let resp = child.add_sized(
+        inner_rect.size(),
+        egui::TextEdit::singleline(text)
+            .id(id)
+            .password(true)
+            .hint_text(egui::RichText::new(hint).size(13.0).color(pal.text_dim))
+            .font(FontId::proportional(13.5))
+            .text_color(pal.text_primary)
+            .frame(egui::Frame::NONE),
+    );
+    resp.changed()
+}
+
+/// 多行等宽/常规文本输入框
+pub fn figma_multiline_box(
+    ui: &mut Ui,
+    id: Id,
+    text: &mut String,
+    size: Vec2,
+    hint: &str,
+    monospace: bool,
+    pal: &Palette,
+) -> bool {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let focused_prev = ui.ctx().memory(|m| m.has_focus(id));
+    let focus_t =
+        anim_spring(ui.ctx(), id.with("f"), if focused_prev { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+    let border = lerp_color(pal.border_input, pal.accent, focus_t);
+    ui.painter().rect_filled(rect, CornerRadius::same(11), pal.bg_input);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(11),
+        Stroke::new(1.0 + 0.35 * focus_t, border),
+        egui::StrokeKind::Inside,
+    );
+    let inner_rect = rect.shrink2(Vec2::new(10.0, 8.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner_rect)
+            .layout(Layout::top_down(Align::LEFT)),
+    );
+    let font = if monospace {
+        FontId::monospace(12.5)
+    } else {
+        FontId::proportional(13.0)
+    };
+    let mut changed = false;
+    egui::ScrollArea::vertical()
+        .id_salt(id.with("sc"))
+        .max_height(inner_rect.height())
+        .show(&mut child, |ui| {
+            let r = ui.add(
+                egui::TextEdit::multiline(text)
+                    .id(id)
+                    .desired_width(inner_rect.width())
+                    .desired_rows(((inner_rect.height() / 18.0).floor() as usize).max(3))
+                    .hint_text(egui::RichText::new(hint).size(12.5).color(pal.text_dim))
+                    .font(font)
+                    .text_color(pal.text_primary)
+                    .frame(egui::Frame::NONE),
+            );
+            changed = r.changed();
+        });
+    changed
+}
+
+/// 胶囊数值框（带 - / + 微调按钮与 DragValue 输入）
+pub fn figma_drag_value<Num: egui::emath::Numeric>(
+    ui: &mut Ui,
+    id: Id,
+    value: &mut Num,
+    range: std::ops::RangeInclusive<Num>,
+    speed: f64,
+    width: f32,
+    suffix: &str,
+    pal: &Palette,
+) -> bool {
+    let height = 31.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    ui.painter().rect_filled(rect, CornerRadius::same(11), pal.bg_input);
+
+    let inner = rect.shrink2(Vec2::new(10.0, 4.0));
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    {
+        // Strip egui::DragValue's inner button frame/stroke so only the unified r:11 container renders
+        let vis = &mut child.style_mut().visuals;
+        vis.extreme_bg_color = pal.bg_input;
+        vis.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+        vis.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        vis.widgets.inactive.bg_stroke = Stroke::NONE;
+        vis.widgets.hovered.bg_fill = Color32::TRANSPARENT;
+        vis.widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
+        vis.widgets.hovered.bg_stroke = Stroke::NONE;
+        vis.widgets.active.bg_fill = Color32::TRANSPARENT;
+        vis.widgets.active.weak_bg_fill = Color32::TRANSPARENT;
+        vis.widgets.active.bg_stroke = Stroke::NONE;
+        vis.widgets.inactive.fg_stroke = Stroke::new(1.0, pal.text_primary);
+        vis.widgets.hovered.fg_stroke = Stroke::new(1.0, pal.text_primary);
+        vis.widgets.active.fg_stroke = Stroke::new(1.0, pal.text_primary);
+    }
+    let mut dv = egui::DragValue::new(value).range(range).speed(speed);
+    if !suffix.is_empty() {
+        dv = dv.suffix(suffix);
+    }
+    let resp = child.add_sized(inner.size(), dv);
+    let stroke_col = if resp.has_focus() {
+        pal.accent
+    } else {
+        pal.border_input
+    };
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(11),
+        Stroke::new(1.0, stroke_col),
+        egui::StrokeKind::Inside,
+    );
+    let _ = id;
+    resp.changed()
+}
+
+/// 开关行：`Toggle` (37x18) + `10px` + 自适应换行标签 + 可选 `[？]`
+pub fn figma_toggle_row(
+    ui: &mut Ui,
+    id: Id,
+    on: &mut bool,
+    label: &str,
+    help: Option<&str>,
+    pal: &Palette,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        changed = figma_toggle(ui, id, on, pal);
+        let max_lbl_w = (ui.available_width() - if help.is_some() { 26.0 } else { 4.0 }).max(80.0);
+        ui.allocate_ui(Vec2::new(max_lbl_w, 22.0), |ui| {
+            let lbl = ui.add(
+                egui::Label::new(egui::RichText::new(label).size(13.0).color(pal.text_soft))
+                    .wrap()
+                    .sense(Sense::click()),
+            );
+            if lbl.clicked() {
+                *on = !*on;
+                changed = true;
+            }
+        });
+        if let Some(tip) = help {
+            figma_help_badge(ui, tip, pal);
+        }
+    });
+    changed
+}
+
+/// 胶囊按钮（带弹簧按压缩放与悬停着色）
+pub fn figma_pill_button(
+    ui: &mut Ui,
+    id: Id,
+    label: &str,
+    size: Vec2,
+    fill: Color32,
+    text_color: Color32,
+    stroke: Option<Stroke>,
+    radius: u8,
+) -> Response {
+    figma_pill_button_enabled(ui, id, label, size, fill, text_color, stroke, radius, true)
+}
+
+pub fn figma_pill_button_enabled(
+    ui: &mut Ui,
+    id: Id,
+    label: &str,
+    size: Vec2,
+    fill: Color32,
+    text_color: Color32,
+    stroke: Option<Stroke>,
+    radius: u8,
+    enabled: bool,
+) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let hover_t = anim_spring(
+        ui.ctx(),
+        id.with("h"),
+        if enabled && resp.hovered() { 1.0 } else { 0.0 },
+    );
+    let press_t = anim_spring(
+        ui.ctx(),
+        id.with("p"),
+        if enabled && resp.is_pointer_button_down_on() {
+            1.0
+        } else {
+            0.0
+        },
+    );
+    let draw_rect = scale_rect_about_center(rect, 1.0 - 0.04 * press_t);
+    let is_dark = ui.style().visuals.dark_mode;
+    let bg = if enabled {
+        let hover_target = if is_dark {
+            Color32::from_rgb(0x42, 0x42, 0x46)
+        } else {
+            Color32::from_rgb(0xDC, 0xDC, 0xE5)
+        };
+        lerp_color(fill, hover_target, (hover_t * 0.25).clamp(0.0, 0.30))
+    } else if is_dark {
+        Color32::from_rgb(0x28, 0x28, 0x2B)
+    } else {
+        Color32::from_rgb(0xF0, 0xF0, 0xF4)
+    };
+
+    let p = ui.painter();
+    p.rect_filled(draw_rect, CornerRadius::same(radius), bg);
+    if let Some(mut st) = stroke {
+        if !enabled {
+            st.color = if is_dark {
+                Color32::from_rgb(0x46, 0x46, 0x4C)
+            } else {
+                Color32::from_rgb(0xD8, 0xD8, 0xE0)
+            };
+        }
+        p.rect_stroke(draw_rect, CornerRadius::same(radius), st, egui::StrokeKind::Inside);
+    }
+    let tc = if enabled {
+        text_color
+    } else if is_dark {
+        Color32::from_rgb(0x7A, 0x7A, 0x82)
+    } else {
+        Color32::from_rgb(0x98, 0x98, 0xA2)
+    };
+    p.text(
+        draw_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(13.0),
+        tc,
+    );
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
     resp
 }
 
-// ──── 圆角矩形按钮辅助 ────
-
-/// 依据填充色亮度返回对比文字色。
-///
-/// egui 的 `Button` 文字色取自 `widgets.inactive.fg_stroke.color`，**不会**根据
-/// `.fill()` 自动反色。浅色主题下该 fg 色是深灰（#1B1B1B），于是「深色填充按钮」
-/// 会变成深色文字压在深色底上、不可见（深色主题下 fg 是浅灰，反而正常）。
-///
-/// 这里用感知亮度（Rec. 709）做阈值：暗底 → 白字，亮底 → 深色字(#1B1B1B)。
-pub fn contrast_text(fill: Color32) -> Color32 {
-    let y = 0.2126 * fill.r() as f32 + 0.7152 * fill.g() as f32 + 0.0722 * fill.b() as f32;
-    if y < 128.0 {
-        Color32::WHITE
+pub fn figma_auto_pill(
+    ui: &mut Ui,
+    id: Id,
+    label: &str,
+    accent: bool,
+    enabled: bool,
+    pal: &Palette,
+) -> Response {
+    let galley = ui.painter().layout_no_wrap(
+        label.to_string(),
+        FontId::proportional(13.0),
+        pal.text_primary,
+    );
+    let w = (galley.size().x + 28.0).max(74.0);
+    let (fill, tc, stroke) = if accent {
+        (pal.pill_dark, pal.pill_text(), Some(Stroke::new(1.0, pal.accent)))
     } else {
-        Color32::from_rgb(27, 27, 27) // #1B1B1B WinUI3 TextPrimary，与浅色主题主文本一致
-    }
+        (pal.bg_input, pal.text_soft, Some(Stroke::new(1.0, pal.border_input)))
+    };
+    figma_pill_button_enabled(ui, id, label, Vec2::new(w, 31.0), fill, tc, stroke, 9, enabled)
 }
 
-/// 创建 6px 圆角矩形的按钮构建器（替代 egui 默认的全圆角 pill 按钮）
-///
-/// 返回 `egui::Button`，调用方需自行 `ui.add()` 或 `ui.add_enabled()`
-///
-/// 注意：egui 按钮文字不会因 `.fill()` 自动反色，故在此按填充亮度显式指定
-/// 对比文字色，修复浅色主题下「深色填充按钮文字不可见」的问题。
-pub fn rounded_button(text: &str, fill: Option<Color32>) -> egui::Button<'_> {
-    match fill {
-        Some(f) => egui::Button::new(egui::RichText::new(text).color(contrast_text(f)))
-            .corner_radius(R_CTL)
-            .fill(f),
-        None => egui::Button::new(text).corner_radius(R_CTL),
+/// 日志级别 6 段选择器（`309x31 r:5`）
+pub fn figma_segmented_log_verbosity(
+    ui: &mut Ui,
+    id: Id,
+    selected: &mut usize,
+    labels: &[&str; 6],
+    pal: &Palette,
+) -> bool {
+    let size = Vec2::new(309.0, 31.0);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let mut changed = false;
+
+    ui.painter().rect_filled(rect, CornerRadius::same(5), pal.bg_input);
+
+    let pad_x = 5.0;
+    let pill_w = (rect.width() - pad_x * 2.0) / 6.0;
+    let spring_idx = anim_spring(ui.ctx(), id.with("idx"), *selected as f32).clamp(0.0, 5.0);
+
+    let pill_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + pad_x + spring_idx * pill_w, rect.top() + 4.0),
+        Vec2::new(pill_w - 2.0, 23.0),
+    );
+    ui.painter()
+        .rect_filled(pill_rect, CornerRadius::same(4), pal.pill_dark);
+
+    for (idx, lbl) in labels.iter().enumerate() {
+        let seg_rect = Rect::from_min_size(
+            Pos2::new(rect.left() + pad_x + (idx as f32) * pill_w, rect.top() + 2.0),
+            Vec2::new(pill_w, 27.0),
+        );
+        let resp = ui.interact(seg_rect, id.with(("seg", idx)), Sense::click());
+        if resp.clicked() {
+            *selected = idx;
+            changed = true;
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        let closeness = (1.0 - (spring_idx - idx as f32).abs()).clamp(0.0, 1.0);
+        let active_tc = if pal.dark { Color32::WHITE } else { pal.text_primary };
+        let tc = lerp_color(pal.text_soft, active_tc, closeness);
+        ui.painter().text(
+            seg_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            *lbl,
+            FontId::proportional(11.5),
+            tc,
+        );
     }
+    changed
 }
 
-// ──── 导航栏图标（iconflow 的 Fluent UI 字体） ────
+/// 可复用多选 Chip 组
+pub fn figma_chip_group(
+    ui: &mut Ui,
+    id: Id,
+    options: &[(&str, bool)],
+    pal: &Palette,
+) -> Option<usize> {
+    let mut clicked_idx = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        for (idx, &(label, active)) in options.iter().enumerate() {
+            let act_t =
+                anim_spring(ui.ctx(), id.with(("c", idx)), if active { 1.0 } else { 0.0 })
+                    .clamp(0.0, 1.0);
+            let bg = lerp_color(pal.bg_input, pal.pill_dark, act_t);
+            let stroke = lerp_color(pal.border_input, pal.accent, act_t);
+            let active_tc = pal.pill_text();
+            let tc = lerp_color(pal.text_muted, active_tc, act_t);
+            let galley = ui.painter().layout_no_wrap(
+                label.into(),
+                FontId::proportional(12.5),
+                pal.text_primary,
+            );
+            let text_w = (galley.size().x + 24.0).max(52.0);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(text_w, 28.0), Sense::click());
+            let press_t = anim_spring(
+                ui.ctx(),
+                id.with(("cp", idx)),
+                if resp.is_pointer_button_down_on() {
+                    1.0
+                } else {
+                    0.0
+                },
+            );
+            let dr = scale_rect_about_center(rect, 1.0 - 0.04 * press_t);
+            ui.painter().rect_filled(dr, CornerRadius::same(8), bg);
+            ui.painter().rect_stroke(
+                dr,
+                CornerRadius::same(8),
+                Stroke::new(1.0, stroke),
+                egui::StrokeKind::Inside,
+            );
+            ui.painter().text(
+                dr.center(),
+                egui::Align2::CENTER_CENTER,
+                label,
+                FontId::proportional(12.5),
+                tc,
+            );
+            if resp.clicked() {
+                clicked_idx = Some(idx);
+            }
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+        }
+    });
+    clicked_idx
+}
 
-/// 解析导航图标字形，返回 (字符, 字体 family)。
-///
-/// 用 `try_icon` 而非 `icon()`：后者在 (Style, Size) 不受支持时 panic，而本函数
-/// 每帧被调用，不能炸进程。`Size` 指字体变体档位（10/12/16/20/24/28/32/48/
-/// Regular），不是渲染字号——实际字号由 `FontId` 决定，两者独立。
-///
-/// Regular 档在前：它是非实心的可变字体，描边风格与导航项 13px 文字协调，
-/// 且在 18px 下比静态字面锐利；Filled 档仅作兜底。实测两者都覆盖全部 12 个图标。
-fn nav_icon_glyph(kind: NavIcon) -> Option<(char, &'static str)> {
-    use iconflow::{Pack, Size, Style};
+/// Figma 圆角卡片容器（带左竖强调条与 20px 标题）
+fn paint_title_with_accent_bar(
+    ui: &mut Ui,
+    title: &str,
+    font_size: f32,
+    strong: bool,
+    bar_h: f32,
+    gap: f32,
+    pal: &Palette,
+) -> Rect {
+    let mut rt = egui::RichText::new(title)
+        .size(font_size)
+        .color(pal.text_primary);
+    if strong {
+        rt = rt.strong();
+    }
+    let galley = egui::WidgetText::from(rt).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Extend),
+        f32::INFINITY,
+        egui::FontSelection::Default,
+    );
+    let (bar_slot, _) = ui.allocate_exact_size(
+        Vec2::new(4.0, galley.size().y.max(bar_h)),
+        Sense::hover(),
+    );
+    ui.add_space(gap);
+    let label_resp = ui.label(galley.clone());
+    // 按实际字形外接框（mesh_bounds）的垂直中心定位竖条，确保 CJK 与西文标题均严格居中对齐
+    let visual_cy = if galley.mesh_bounds.height() > 0.0 {
+        label_resp.rect.min.y + galley.mesh_bounds.center().y
+    } else {
+        label_resp.rect.center().y
+    };
+    let bar = Rect::from_center_size(
+        Pos2::new(bar_slot.center().x, visual_cy),
+        Vec2::new(4.0, bar_h),
+    );
+    ui.painter()
+        .rect_filled(bar, CornerRadius::same(2), pal.accent);
+    bar
+}
 
-    const FALLBACKS: [(Style, Size); 2] = [
-        (Style::Regular, Size::Regular),
-        (Style::Filled, Size::Custom(20)),
-    ];
-    FALLBACKS
-        .iter()
-        .find_map(|&(style, size)| {
-            iconflow::try_icon(Pack::FluentUi, nav_icon_name(kind), style, size).ok()
+pub fn figma_card<R>(
+    ui: &mut Ui,
+    title: &str,
+    pal: &Palette,
+    width: f32,
+    body: impl FnOnce(&mut Ui) -> R,
+) -> (Rect, R) {
+    figma_card_with_header_right(ui, title, pal, width, |_| {}, body)
+}
+
+pub fn figma_card_with_header_right<R>(
+    ui: &mut Ui,
+    title: &str,
+    pal: &Palette,
+    width: f32,
+    header_right: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui) -> R,
+) -> (Rect, R) {
+    let mut inner_ret = None;
+    let frame_resp = egui::Frame::NONE
+        .fill(pal.bg_card)
+        .corner_radius(CornerRadius::same(24))
+        .stroke(if pal.dark {
+            Stroke::NONE
+        } else {
+            Stroke::new(1.0, pal.border_sidebar)
         })
-        .and_then(|icon| Some((char::from_u32(icon.codepoint)?, icon.family)))
+        .inner_margin(egui::Margin {
+            left: 59,
+            right: 59,
+            top: 28,
+            bottom: 30,
+        })
+        .show(ui, |ui| {
+            let inner_w = width - 118.0;
+            ui.set_width(inner_w);
+            ui.set_max_width(inner_w);
+            ui.horizontal(|ui| {
+                paint_title_with_accent_bar(ui, title, 20.0, false, 18.0, 6.0, pal);
+                ui.with_layout(Layout::right_to_left(Align::Center), header_right);
+            });
+            ui.add_space(18.0);
+            inner_ret = Some(body(ui));
+        });
+    (frame_resp.response.rect, inner_ret.unwrap())
 }
 
-fn nav_icon_name(kind: NavIcon) -> &'static str {
-    match kind {
-        NavIcon::Server => "server",
-        NavIcon::Rpc => "remote",
-        NavIcon::Model => "cube",
-        NavIcon::Params => "options",
-        NavIcon::Mcp => "toolbox",
-        NavIcon::Log => "list",
-        NavIcon::RpcLog => "document",
-        NavIcon::Commands => "play",
-        NavIcon::Presets => "star",
-        NavIcon::Build => "wrench",
-        NavIcon::BuildLog => "window-console",
-        NavIcon::Settings => "settings",
-    }
-}
-
-/// 在给定矩形内绘制导航图标（iconflow Fluent UI 字形）。
-pub fn nav_icon_paint(painter: &Painter, rect: Rect, kind: NavIcon, color: Color32) {
-    static WARNED: std::sync::Once = std::sync::Once::new();
-    let Some((ch, family)) = nav_icon_glyph(kind) else {
-        // 本函数每帧调用，解析失败是确定性的，不加限制会每秒刷 60 行日志
-        WARNED.call_once(|| log::warn!("导航图标解析失败，跳过绘制: {kind:?}"));
-        return;
+/// 右侧硬件监控卡 (`84x55, r:9`)
+pub fn figma_rail_metric_card(
+    painter: &egui::Painter,
+    rect: Rect,
+    label: &str,
+    pct_opt: Option<u32>,
+    pal: &Palette,
+) {
+    painter.rect_filled(rect, CornerRadius::same(9), pal.bg_card);
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(9),
+        Stroke::new(1.0, pal.border_rail),
+        egui::StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(rect.center().x, rect.top() + 15.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        FontId::proportional(15.0),
+        pal.text_soft,
+    );
+    let (val_str, val_color) = match pct_opt {
+        Some(pct) => (
+            format!("{pct}%"),
+            if pct >= 90 {
+                pal.danger_red
+            } else {
+                pal.text_soft
+            },
+        ),
+        None => ("N/A".to_string(), pal.text_dim),
     };
     painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        ch.to_string(),
-        FontId::new(
-            rect.height().max(1.0),
-            egui::FontFamily::Name(family.into()),
-        ),
-        color,
+        Pos2::new(rect.center().x, rect.top() + 38.0),
+        egui::Align2::CENTER_CENTER,
+        val_str,
+        FontId::proportional(if pct_opt.is_some() { 19.0 } else { 15.0 }),
+        val_color,
     );
 }
 
-#[cfg(test)]
-mod nav_icon_tests {
-    use super::NavIcon;
+/// 右侧启停卡片 (`84x89, r:9`)
+pub fn figma_rail_action_tile(
+    ui: &mut Ui,
+    id: Id,
+    rect: Rect,
+    service_name: &str,
+    running: bool,
+    running_label: &str,
+    idle_label: &str,
+    pal: &Palette,
+) -> bool {
+    let resp = ui.interact(rect, id, Sense::click());
+    let run_t =
+        anim_spring(ui.ctx(), id.with("run"), if running { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
+    let press_t = anim_spring(
+        ui.ctx(),
+        id.with("press"),
+        if resp.is_pointer_button_down_on() {
+            1.0
+        } else {
+            0.0
+        },
+    );
+    let draw_rect = scale_rect_about_center(rect, 1.0 - 0.035 * press_t);
 
-    const ALL: [NavIcon; 12] = [
-        NavIcon::Server,
-        NavIcon::Rpc,
-        NavIcon::Model,
-        NavIcon::Params,
-        NavIcon::Mcp,
-        NavIcon::Log,
-        NavIcon::RpcLog,
-        NavIcon::Commands,
-        NavIcon::Presets,
-        NavIcon::Build,
-        NavIcon::BuildLog,
-        NavIcon::Settings,
-    ];
+    let active_base = pal.bg_window;
+    let active_comp = Color32::from_rgb(
+        ((active_base.r() as u16 * 153 + pal.accent.r() as u16 * 102) / 255) as u8,
+        ((active_base.g() as u16 * 153 + pal.accent.g() as u16 * 102) / 255) as u8,
+        ((active_base.b() as u16 * 153 + pal.accent.b() as u16 * 102) / 255) as u8,
+    );
+    let fill = lerp_color(pal.bg_card, active_comp, run_t);
 
-    /// iconflow 升级若删掉某个图标名或改掉变体，这里会失败，
-    /// 而不是运行时静默不绘制或悄悄换一套外观。
-    #[test]
-    fn all_nav_icons_resolve() {
-        for kind in ALL {
-            let (ch, family) =
-                super::nav_icon_glyph(kind).unwrap_or_else(|| panic!("{kind:?} 解析失败"));
-            assert!(
-                !ch.is_control(),
-                "{kind:?} 拿到控制字符 U+{:04X}",
-                ch as u32
+    let p = ui.painter();
+    p.rect_filled(draw_rect, CornerRadius::same(9), fill);
+    p.rect_stroke(
+        draw_rect,
+        CornerRadius::same(9),
+        Stroke::new(
+            1.0,
+            if resp.hovered() {
+                pal.accent
+            } else {
+                pal.border_rail
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+
+    if running {
+        let lines: Vec<&str> = running_label.lines().collect();
+        if lines.len() >= 2 {
+            p.text(
+                Pos2::new(draw_rect.center().x, draw_rect.top() + 18.0),
+                egui::Align2::CENTER_CENTER,
+                lines[0],
+                FontId::proportional(13.0),
+                pal.text_soft,
             );
-            assert_eq!(
-                family, "Fluent UI Regular Resizable",
-                "{kind:?} 回退到了非预期字体档"
+            p.text(
+                Pos2::new(draw_rect.center().x, draw_rect.top() + 34.0),
+                egui::Align2::CENTER_CENTER,
+                lines[1],
+                FontId::proportional(13.0),
+                pal.text_soft,
+            );
+        } else {
+            p.text(
+                Pos2::new(draw_rect.center().x, draw_rect.top() + 26.0),
+                egui::Align2::CENTER_CENTER,
+                running_label,
+                FontId::proportional(13.0),
+                pal.text_soft,
+            );
+        }
+    } else {
+        p.text(
+            Pos2::new(draw_rect.left() + 27.0, draw_rect.top() + 25.0),
+            egui::Align2::CENTER_CENTER,
+            idle_label,
+            FontId::proportional(13.5),
+            pal.text_soft,
+        );
+        paint_play_triangle(
+            p,
+            Pos2::new(draw_rect.right() - 18.0, draw_rect.top() + 25.0),
+            11.0,
+            pal.text_primary,
+        );
+    }
+
+    p.text(
+        Pos2::new(draw_rect.center().x, draw_rect.bottom() - 20.0),
+        egui::Align2::CENTER_CENTER,
+        service_name,
+        FontId::proportional(16.0),
+        pal.text_soft,
+    );
+
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
+}
+
+/// 无边框窗口标题栏控制按钮与拖拽区
+pub fn paint_window_controls(ui: &mut Ui, full_rect: Rect, pal: &Palette) {
+    let min_rect = Rect::from_min_size(
+        Pos2::new(full_rect.right() - 104.0, full_rect.top() + 8.0),
+        Vec2::splat(26.0),
+    );
+    let max_rect = Rect::from_min_size(
+        Pos2::new(full_rect.right() - 73.0, full_rect.top() + 8.0),
+        Vec2::splat(26.0),
+    );
+    let cls_rect = Rect::from_min_size(
+        Pos2::new(full_rect.right() - 40.0, full_rect.top() + 8.0),
+        Vec2::splat(26.0),
+    );
+
+    let min_r = ui.interact(min_rect, Id::new("win_min"), Sense::click());
+    let max_r = ui.interact(max_rect, Id::new("win_max"), Sense::click());
+    let cls_r = ui.interact(cls_rect, Id::new("win_cls"), Sense::click());
+
+    let p = ui.painter();
+    let draw_hover = |r: &Response, danger: bool| {
+        if r.hovered() {
+            let c = if danger {
+                Color32::from_rgba_unmultiplied(0xE2, 0x20, 0x35, 190)
+            } else if pal.dark {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 26)
+            } else {
+                Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+            };
+            p.rect_filled(r.rect, CornerRadius::same(6), c);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+    };
+    draw_hover(&min_r, false);
+    draw_hover(&max_r, false);
+    draw_hover(&cls_r, true);
+
+    let st = Stroke::new(1.3, pal.text_soft);
+    p.line_segment(
+        [
+            min_r.rect.center() + Vec2::new(-6.0, 1.0),
+            min_r.rect.center() + Vec2::new(6.0, 1.0),
+        ],
+        st,
+    );
+    p.rect_stroke(
+        Rect::from_center_size(max_r.rect.center(), Vec2::new(13.0, 11.0)),
+        CornerRadius::same(3),
+        st,
+        egui::StrokeKind::Inside,
+    );
+    let cc = cls_r.rect.center();
+    p.line_segment([cc + Vec2::new(-5.5, -5.0), cc + Vec2::new(5.5, 5.0)], st);
+    p.line_segment([cc + Vec2::new(5.5, -5.0), cc + Vec2::new(-5.5, 5.0)], st);
+
+    if min_r.clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+    if max_r.clicked() {
+        let is_max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+    }
+    if cls_r.clicked() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    // 顶部窗口拖拽条
+    let drag_rect = Rect::from_min_size(
+        full_rect.min + Vec2::new(260.0, 0.0),
+        Vec2::new((full_rect.width() - 380.0).max(100.0), 26.0),
+    );
+    let drag_r = ui.interact(drag_rect, Id::new("win_drag"), Sense::drag());
+    if drag_r.drag_started() {
+        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+}
+
+/// 细长滚动条（Figma `x=1149`）
+pub fn figma_custom_scrollbar(
+    ui: &mut Ui,
+    id: Id,
+    track_rect: Rect,
+    scroll_offset: &mut f32,
+    content_height: f32,
+    viewport_height: f32,
+    pal: &Palette,
+) {
+    let p = ui.painter();
+    p.rect_filled(track_rect, CornerRadius::same(4), pal.bg_card);
+
+    let max_scroll = (content_height - viewport_height).max(0.0);
+    if max_scroll <= 1.0 {
+        return;
+    }
+
+    let frac = (viewport_height / content_height.max(1.0)).clamp(0.10, 0.85);
+    let thumb_h = (track_rect.height() * frac).max(38.0);
+    let travel = (track_rect.height() - thumb_h).max(1.0);
+    let pos_frac = (*scroll_offset / max_scroll).clamp(0.0, 1.0);
+
+    let thumb_rect = Rect::from_min_size(
+        Pos2::new(track_rect.center().x - 6.0, track_rect.top() + pos_frac * travel),
+        Vec2::new(12.0, thumb_h),
+    );
+
+    let hit_rect = Rect::from_center_size(track_rect.center(), Vec2::new(20.0, track_rect.height()));
+    let resp = ui.interact(hit_rect, id, Sense::click_and_drag());
+    if resp.dragged() {
+        let dy = resp.drag_delta().y;
+        *scroll_offset = (*scroll_offset + (dy / travel) * max_scroll).clamp(0.0, max_scroll);
+    } else if resp.clicked() {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let target_frac = ((pos.y - track_rect.top() - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
+            *scroll_offset = target_frac * max_scroll;
+        }
+    }
+
+    let thumb_col = if resp.hovered() || resp.dragged() {
+        Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 205)
+    } else {
+        Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 125)
+    };
+    p.rect_filled(thumb_rect, CornerRadius::same(6), thumb_col);
+    if resp.hovered() || resp.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+}
+
+/// 分组展开/折叠小箭头
+pub fn paint_dropdown_chevron(painter: &Painter, center: Pos2, open_t: f32, color: Color32) {
+    let dir = if open_t > 0.5 {
+        ChevronDir::Up
+    } else {
+        ChevronDir::Down
+    };
+    paint_chevron(painter, center, 9.0, dir, Stroke::new(1.5, color));
+}
+
+/// 统一居中模态弹窗（遮罩 + 居中卡片 + 点击外部/Esc 关闭；返回是否应当关闭）
+pub fn figma_dialog(
+    ctx: &egui::Context,
+    id_salt: &str,
+    title: &str,
+    width: f32,
+    max_height: f32,
+    pal: &Palette,
+    body: impl FnOnce(&mut Ui, f32),
+    footer: impl FnOnce(&mut Ui) -> bool,
+) -> bool {
+    let screen = ctx.content_rect();
+    let backdrop_id = Id::new((id_salt, "backdrop"));
+    let card_id = Id::new((id_salt, "card"));
+
+    let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+
+    // 半透明遮罩（Foreground 之下 Middle 层）
+    egui::Area::new(backdrop_id)
+        .order(egui::Order::Middle)
+        .fixed_pos(screen.min)
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
+            ui.painter().rect_filled(
+                rect,
+                CornerRadius::same(16),
+                Color32::from_rgba_unmultiplied(0, 0, 0, 150),
+            );
+            if resp.clicked() {
+                close = true;
+            }
+        });
+
+    let dialog_w = width.min((screen.width() - 60.0).max(320.0));
+    let dialog_max_h = max_height.min((screen.height() - 60.0).max(220.0));
+
+    egui::Area::new(card_id)
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .show(ctx, |ui| {
+            egui::Frame::NONE
+                .fill(pal.bg_card)
+                .corner_radius(CornerRadius::same(18))
+                .stroke(Stroke::new(1.0, pal.border_input))
+                .shadow(egui::Shadow {
+                    offset: [0, 10],
+                    blur: 28,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 130),
+                })
+                .inner_margin(egui::Margin::same(22))
+                .show(ui, |ui| {
+                    ui.set_min_width(dialog_w);
+                    ui.set_max_width(dialog_w);
+                    ui.set_max_height(dialog_max_h);
+
+                    // 标题行 + 右上角关闭 ×（显式给定完整 dialog_w 宽度，避免右对齐收缩到中间）
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(dialog_w, 28.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            paint_title_with_accent_bar(ui, title, 17.0, true, 16.0, 4.0, pal);
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                let (cr, cresp) =
+                                    ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                                if cresp.hovered() {
+                                    ui.painter()
+                                        .rect_filled(cr, CornerRadius::same(6), pal.bg_hover);
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                let st = Stroke::new(1.4, pal.text_muted);
+                                let c = cr.center();
+                                ui.painter().line_segment(
+                                    [c + Vec2::new(-5.0, -5.0), c + Vec2::new(5.0, 5.0)],
+                                    st,
+                                );
+                                ui.painter().line_segment(
+                                    [c + Vec2::new(5.0, -5.0), c + Vec2::new(-5.0, 5.0)],
+                                    st,
+                                );
+                                if cresp.clicked() {
+                                    close = true;
+                                }
+                            });
+                        },
+                    );
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+
+                    let avail_h = (dialog_max_h - 110.0).max(120.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt((id_salt, "body_scroll"))
+                        .max_height(avail_h)
+                        .show(ui, |ui| {
+                            ui.set_min_width(dialog_w);
+                            body(ui, avail_h);
+                        });
+
+                    ui.add_space(12.0);
+                    ui.separator();
+                    ui.add_space(10.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(dialog_w, 32.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            if footer(ui) {
+                                close = true;
+                            }
+                        },
+                    );
+                });
+        });
+
+    close
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn title_accent_bar_aligns_with_glyph_mesh_bounds_center() {
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx);
+        let pal = Palette::from_config(false, "#E6324B");
+
+        let mut bars = Vec::new();
+        let mut expected_cys = Vec::new();
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (text, sz, strong, bar_h) in [
+                ("Server 配置", 20.0, false, 18.0),
+                ("网络", 20.0, false, 18.0),
+                ("确认删除预设", 17.0, true, 16.0),
+            ] {
+                ui.horizontal(|ui| {
+                    let top_y = ui.cursor().top();
+                    let bar = paint_title_with_accent_bar(ui, text, sz, strong, bar_h, 6.0, &pal);
+                    let mut rt = egui::RichText::new(text).size(sz).color(pal.text_primary);
+                    if strong {
+                        rt = rt.strong();
+                    }
+                    let galley = egui::WidgetText::from(rt).into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Extend),
+                        f32::INFINITY,
+                        egui::FontSelection::Default,
+                    );
+                    bars.push(bar);
+                    expected_cys.push(top_y + galley.mesh_bounds.center().y);
+                });
+            }
+        });
+        out.textures_delta.clear();
+
+        for (bar, exp_cy) in bars.iter().zip(expected_cys.iter()) {
+            assert!(
+                (bar.center().y - exp_cy).abs() < 0.01,
+                "bar center {} must match glyph center {}",
+                bar.center().y,
+                exp_cy
             );
         }
     }

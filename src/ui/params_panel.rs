@@ -2,11 +2,12 @@ use crate::config::settings::{
     is_server_binary_name, AppSettings, GpuLayersMode, KvCachePromiseWrapper,
     MaxContextPromiseWrapper,
 };
-use crate::i18n;
+use crate::i18n::{self, Key, Language};
 use crate::kv_cache;
-use crate::ui::helper;
+use crate::motion::anim_spring;
+use crate::theme::Palette;
 use crate::ui::widgets;
-use fluent_egui::winui;
+use egui::{CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
 use poll_promise::Promise;
 
 #[derive(Clone, Default)]
@@ -20,31 +21,38 @@ fn with_search<R>(ui: &egui::Ui, f: impl FnOnce(&mut ParamSearch) -> R) -> R {
     ui.memory_mut(|m| f(m.data.get_temp_mut_or_default::<ParamSearch>(id)))
 }
 
-pub fn render_search_bar(ui: &mut egui::Ui, lang: &i18n::Language) {
+pub fn render_search_bar(ui: &mut egui::Ui, lang: &Language, pal: &Palette, width: f32) {
     let mut query = with_search(ui, |s| s.query.clone());
-    let prev_text_edit_width = ui.spacing().text_edit_width;
-    ui.spacing_mut().text_edit_width = ui.available_width();
-    let resp = ui.add(
-        winui::FluentTextEdit::new(&mut query).hint_text(i18n::t(i18n::Key::ParamSearchHint, lang)),
-    );
-    ui.spacing_mut().text_edit_width = prev_text_edit_width;
-    if resp.changed() {
+    if widgets::figma_input_box(
+        ui,
+        ui.id().with("params_local_search_input"),
+        &mut query,
+        width,
+        i18n::t(Key::ParamSearchHint, lang),
+        pal,
+    ) {
         with_search(ui, |s| {
             s.query = query;
             s.pending_focus = true;
         });
     }
-    ui.add_space(8.0);
+    ui.add_space(10.0);
 }
 
 fn searchable<R>(
     ui: &mut egui::Ui,
     keywords: &[&str],
-    accent: egui::Color32,
+    external_query: &str,
+    pal: &Palette,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let (matched, take_focus) = with_search(ui, |s| {
-        let q = s.query.trim().to_lowercase();
+        let ext = external_query.trim();
+        let q = if !ext.is_empty() {
+            ext.to_lowercase()
+        } else {
+            s.query.trim().to_lowercase()
+        };
         if q.is_empty() {
             return (false, false);
         }
@@ -58,11 +66,15 @@ fn searchable<R>(
     if !matched {
         return content(ui);
     }
-    let fill = egui::Color32::from_rgba_premultiplied(accent.r(), accent.g(), accent.b(), 48);
-    let frame = egui::Frame::new()
+    let fill = egui::Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 28);
+    let frame = egui::Frame::NONE
         .fill(fill)
-        .corner_radius(4)
-        .inner_margin(egui::Margin::symmetric(6_i8, 2_i8))
+        .stroke(Stroke::new(
+            1.0,
+            egui::Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 140),
+        ))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, content);
     if take_focus {
         frame.response.scroll_to_me(Some(egui::Align::Center));
@@ -70,8 +82,652 @@ fn searchable<R>(
     frame.inner
 }
 
-pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) {
-    let accent = crate::theme::accent_color(&settings.accent_color);
+/// Figma 3.0 胶囊滑块 + 右侧紧凑数值微调框
+fn figma_slider_f32(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f64,
+    slider_w: f32,
+    pal: &Palette,
+) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        let min = *range.start();
+        let max = *range.end();
+        let span = (max - min).max(1e-6);
+
+        let track_h = 6.0;
+        let hit_h = 22.0;
+        let (hit_rect, resp) = ui.allocate_exact_size(Vec2::new(slider_w, hit_h), Sense::click_and_drag());
+
+        if (resp.clicked() || resp.dragged()) && span > 0.0 {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                let t = ((pos.x - hit_rect.left()) / hit_rect.width()).clamp(0.0, 1.0);
+                let mut v = min + t * span;
+                if step > 0.0 {
+                    v = ((v as f64 / step).round() * step) as f32;
+                }
+                *value = v.clamp(min, max);
+                changed = true;
+            }
+        }
+
+        let frac = ((*value - min) / span).clamp(0.0, 1.0);
+        let smooth_frac = anim_spring(ui.ctx(), id.with("s"), frac).clamp(0.0, 1.0);
+        let track_rect = Rect::from_center_size(hit_rect.center(), Vec2::new(slider_w, track_h));
+        let p = ui.painter();
+        p.rect_filled(track_rect, CornerRadius::same(3), pal.bg_input);
+        p.rect_stroke(
+            track_rect,
+            CornerRadius::same(3),
+            Stroke::new(1.0, pal.border_input),
+            egui::StrokeKind::Inside,
+        );
+        let fill_w = (track_rect.width() * smooth_frac).max(4.0);
+        p.rect_filled(
+            Rect::from_min_size(track_rect.min, Vec2::new(fill_w, track_h)),
+            CornerRadius::same(3),
+            pal.accent,
+        );
+        let knob_x = track_rect.left() + track_rect.width() * smooth_frac;
+        let knob_r = if resp.hovered() || resp.dragged() { 8.0 } else { 7.0 };
+        p.circle_filled(Pos2::new(knob_x, track_rect.center().y), knob_r, pal.knob);
+        p.circle_stroke(
+            Pos2::new(knob_x, track_rect.center().y),
+            knob_r,
+            Stroke::new(1.5, pal.accent),
+        );
+        if resp.hovered() || resp.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+
+        let mut dv_val = *value;
+        if widgets::figma_drag_value(
+            ui,
+            id.with("dv"),
+            &mut dv_val,
+            range,
+            step,
+            76.0,
+            "",
+            pal,
+        ) {
+            *value = dv_val;
+            changed = true;
+        }
+    });
+    changed
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enable_drag_num<Num: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    ext_q: &str,
+    keywords: &[&str],
+    enabled: &mut bool,
+    value: &mut Num,
+    enable_key: Key,
+    label_key: Key,
+    help_key: Option<Key>,
+    unit: Option<&str>,
+    hint_key: Option<Key>,
+    range: std::ops::RangeInclusive<Num>,
+    speed: f64,
+    pal: &Palette,
+    lang: &Language,
+) {
+    searchable(ui, keywords, ext_q, pal, |ui| {
+        widgets::figma_toggle_row(
+            ui,
+            ui.id().with((id_salt, "en")),
+            enabled,
+            i18n::t(enable_key, lang),
+            help_key.map(|k| i18n::t(k, lang)),
+            pal,
+        );
+        if *enabled {
+            ui.add_space(6.0);
+            ui.indent((id_salt, "ind"), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                    ui.label(
+                        egui::RichText::new(i18n::t(label_key, lang))
+                            .size(13.0)
+                            .color(pal.text_soft),
+                    );
+                    widgets::figma_drag_value(
+                        ui,
+                        ui.id().with((id_salt, "val")),
+                        value,
+                        range,
+                        speed,
+                        120.0,
+                        "",
+                        pal,
+                    );
+                    if let Some(u) = unit {
+                        ui.label(egui::RichText::new(u).size(12.5).color(pal.text_muted));
+                    }
+                    if let Some(hk) = hint_key {
+                        ui.label(
+                            egui::RichText::new(i18n::t(hk, lang))
+                                .size(12.0)
+                                .color(pal.text_muted),
+                        );
+                    }
+                });
+            });
+        }
+    });
+    ui.add_space(8.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enable_slider_row(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    ext_q: &str,
+    keywords: &[&str],
+    enabled: &mut bool,
+    value: &mut f32,
+    enable_key: Key,
+    label_key: Key,
+    help_key: Option<Key>,
+    range: std::ops::RangeInclusive<f32>,
+    step: f64,
+    pal: &Palette,
+    lang: &Language,
+) {
+    searchable(ui, keywords, ext_q, pal, |ui| {
+        widgets::figma_toggle_row(
+            ui,
+            ui.id().with((id_salt, "en")),
+            enabled,
+            i18n::t(enable_key, lang),
+            help_key.map(|k| i18n::t(k, lang)),
+            pal,
+        );
+        if *enabled {
+            ui.add_space(6.0);
+            ui.indent((id_salt, "ind"), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(10.0, 6.0);
+                    ui.label(
+                        egui::RichText::new(i18n::t(label_key, lang))
+                            .size(13.0)
+                            .color(pal.text_soft),
+                    );
+                    figma_slider_f32(
+                        ui,
+                        ui.id().with((id_salt, "sld")),
+                        value,
+                        range,
+                        step,
+                        220.0,
+                        pal,
+                    );
+                });
+            });
+        }
+    });
+    ui.add_space(8.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enable_chips_str(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    ext_q: &str,
+    keywords: &[&str],
+    enabled: &mut bool,
+    selected: &mut String,
+    enable_key: Key,
+    label_key: Key,
+    help_key: Option<Key>,
+    hint_key: Option<Key>,
+    options: &[(&str, &str)],
+    pal: &Palette,
+    lang: &Language,
+) {
+    searchable(ui, keywords, ext_q, pal, |ui| {
+        widgets::figma_toggle_row(
+            ui,
+            ui.id().with((id_salt, "en")),
+            enabled,
+            i18n::t(enable_key, lang),
+            help_key.map(|k| i18n::t(k, lang)),
+            pal,
+        );
+        if *enabled {
+            ui.add_space(6.0);
+            ui.indent((id_salt, "ind"), |ui| {
+                ui.label(
+                    egui::RichText::new(i18n::t(label_key, lang))
+                        .size(12.5)
+                        .color(pal.text_muted),
+                );
+                ui.add_space(4.0);
+                let chips: Vec<(&str, bool)> = options
+                    .iter()
+                    .map(|&(val, lbl)| (lbl, *selected == val))
+                    .collect();
+                if let Some(idx) =
+                    widgets::figma_chip_group(ui, ui.id().with((id_salt, "chips")), &chips, pal)
+                {
+                    if let Some(&(val, _)) = options.get(idx) {
+                        *selected = val.to_string();
+                    }
+                }
+                if let Some(hk) = hint_key {
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new(i18n::t(hk, lang))
+                            .size(12.0)
+                            .color(pal.text_muted),
+                    );
+                }
+            });
+        }
+    });
+    ui.add_space(8.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn enable_bool_sub(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    ext_q: &str,
+    keywords: &[&str],
+    enabled: &mut bool,
+    val: &mut bool,
+    enable_key: Key,
+    val_key: Key,
+    help_key: Option<Key>,
+    hint_key: Option<Key>,
+    pal: &Palette,
+    lang: &Language,
+) {
+    searchable(ui, keywords, ext_q, pal, |ui| {
+        widgets::figma_toggle_row(
+            ui,
+            ui.id().with((id_salt, "en")),
+            enabled,
+            i18n::t(enable_key, lang),
+            None,
+            pal,
+        );
+        if *enabled {
+            ui.add_space(6.0);
+            ui.indent((id_salt, "ind"), |ui| {
+                widgets::figma_toggle_row(
+                    ui,
+                    ui.id().with((id_salt, "val")),
+                    val,
+                    i18n::t(val_key, lang),
+                    help_key.map(|k| i18n::t(k, lang)),
+                    pal,
+                );
+                if let Some(hk) = hint_key {
+                    ui.label(
+                        egui::RichText::new(i18n::t(hk, lang))
+                            .size(12.0)
+                            .color(pal.text_muted),
+                    );
+                }
+            });
+        }
+    });
+    ui.add_space(8.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plain_toggle(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    ext_q: &str,
+    keywords: &[&str],
+    val: &mut bool,
+    label_key: Key,
+    help_key: Option<Key>,
+    hint_key: Option<Key>,
+    pal: &Palette,
+    lang: &Language,
+) {
+    searchable(ui, keywords, ext_q, pal, |ui| {
+        widgets::figma_toggle_row(
+            ui,
+            ui.id().with(id_salt),
+            val,
+            i18n::t(label_key, lang),
+            help_key.map(|k| i18n::t(k, lang)),
+            pal,
+        );
+        if let Some(hk) = hint_key {
+            ui.label(
+                egui::RichText::new(i18n::t(hk, lang))
+                    .size(12.0)
+                    .color(pal.text_muted),
+            );
+        }
+    });
+    ui.add_space(8.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plain_drag_num<Num: egui::emath::Numeric>(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    ext_q: &str,
+    keywords: &[&str],
+    val: &mut Num,
+    label_key: Key,
+    help_key: Option<Key>,
+    hint_key: Option<Key>,
+    range: std::ops::RangeInclusive<Num>,
+    speed: f64,
+    pal: &Palette,
+    lang: &Language,
+) {
+    searchable(ui, keywords, ext_q, pal, |ui| {
+        widgets::figma_field_header(
+            ui,
+            i18n::t(label_key, lang),
+            help_key.map(|k| i18n::t(k, lang)),
+            pal,
+        );
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
+            widgets::figma_drag_value(
+                ui,
+                ui.id().with(id_salt),
+                val,
+                range,
+                speed,
+                130.0,
+                "",
+                pal,
+            );
+            if let Some(hk) = hint_key {
+                ui.label(
+                    egui::RichText::new(i18n::t(hk, lang))
+                        .size(12.0)
+                        .color(pal.text_muted),
+                );
+            }
+        });
+    });
+    ui.add_space(8.0);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plain_text_row(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    ext_q: &str,
+    keywords: &[&str],
+    val: &mut String,
+    label_key: Key,
+    help_key: Option<Key>,
+    hint_key: Option<Key>,
+    width: f32,
+    pal: &Palette,
+    lang: &Language,
+) {
+    searchable(ui, keywords, ext_q, pal, |ui| {
+        widgets::figma_field_header(
+            ui,
+            i18n::t(label_key, lang),
+            help_key.map(|k| i18n::t(k, lang)),
+            pal,
+        );
+        ui.add_space(4.0);
+        widgets::figma_input_box(ui, ui.id().with(id_salt), val, width, "", pal);
+        if let Some(hk) = hint_key {
+            ui.add_space(3.0);
+            ui.label(
+                egui::RichText::new(i18n::t(hk, lang))
+                    .size(12.0)
+                    .color(pal.text_muted),
+            );
+        }
+    });
+    ui.add_space(8.0);
+}
+
+/// Server 设备 & MMProj 设备共用的 `llama-server --list-devices` 探测与 RPC 添加控件
+#[allow(clippy::too_many_arguments)]
+fn render_device_probe(
+    ui: &mut egui::Ui,
+    id_salt: &str,
+    server_path: &std::path::Path,
+    rpc_endpoints: &str,
+    device_field: &mut String,
+    show_list: &mut bool,
+    list_output: &mut String,
+    add_btn_key: Key,
+    pal: &Palette,
+    lang: &Language,
+) {
+    let server_available = !server_path.as_os_str().is_empty()
+        && server_path
+            .file_name()
+            .map(|f| f.to_string_lossy().contains("llama-server"))
+            .unwrap_or(false);
+
+    if widgets::figma_auto_pill(
+        ui,
+        ui.id().with((id_salt, "probe_btn")),
+        i18n::t(Key::BtnViewServerDeviceList, lang),
+        false,
+        server_available,
+        pal,
+    )
+    .clicked()
+    {
+        if *show_list {
+            *show_list = false;
+        } else {
+            list_output.clear();
+            let mut cmd = std::process::Command::new(server_path);
+            cmd.arg("--list-devices")
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped());
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                cmd.creation_flags(0x0800_0000u32);
+            }
+            match cmd.output() {
+                Ok(output) => {
+                    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+                    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+                    let raw = if !stdout.is_empty() { stdout } else { stderr };
+                    let devices: Vec<String> = raw
+                        .lines()
+                        .filter(|line| {
+                            line.starts_with(char::is_whitespace)
+                                && line.trim().contains(':')
+                                && !line.contains("Available devices")
+                        })
+                        .map(|line| line.trim().to_string())
+                        .collect();
+                    *list_output = if devices.is_empty() {
+                        i18n::t(Key::HintServerDeviceListEmpty, lang).to_string()
+                    } else {
+                        devices.join("\n")
+                    };
+                }
+                Err(e) => {
+                    *list_output = format!("Failed: {}", e);
+                }
+            }
+            *show_list = true;
+        }
+    }
+
+    if !*show_list {
+        return;
+    }
+    ui.add_space(8.0);
+    egui::Frame::NONE
+        .fill(pal.bg_input)
+        .corner_radius(CornerRadius::same(11))
+        .stroke(Stroke::new(1.0, pal.border_input))
+        .inner_margin(egui::Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(
+                egui::RichText::new(i18n::t(Key::LabelDeviceListTitle, lang))
+                    .size(12.5)
+                    .strong()
+                    .color(pal.text_soft),
+            );
+            ui.add_space(6.0);
+            if list_output.is_empty()
+                || list_output == i18n::t(Key::HintServerDeviceListEmpty, lang)
+            {
+                ui.label(
+                    egui::RichText::new(i18n::t(Key::HintServerDeviceListEmpty, lang))
+                        .size(12.5)
+                        .color(pal.text_muted),
+                );
+            } else {
+                for (idx, line) in list_output.lines().enumerate() {
+                    if line.is_empty() {
+                        continue;
+                    }
+                    let dot_color = if line.contains("AMD") {
+                        egui::Color32::from_rgb(220, 50, 50)
+                    } else if line.contains("NVIDIA") {
+                        egui::Color32::from_rgb(50, 180, 50)
+                    } else if line.contains("Intel") || line.contains("INTEL") {
+                        egui::Color32::from_rgb(50, 100, 220)
+                    } else {
+                        pal.accent
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        let (dr, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                        ui.painter().circle_filled(dr.center(), 4.0, dot_color);
+                        ui.label(egui::RichText::new(line).size(12.5).color(pal.text_soft));
+                        if let Some(entry) = line.split(':').next().map(|s| s.trim().to_string()) {
+                            let already = device_field.split(',').any(|s| s.trim() == entry);
+                            if widgets::figma_auto_pill(
+                                ui,
+                                ui.id().with((id_salt, "dev_add", idx)),
+                                i18n::t(add_btn_key, lang),
+                                false,
+                                !already,
+                                pal,
+                            )
+                            .clicked()
+                            {
+                                if device_field.is_empty() {
+                                    *device_field = entry;
+                                } else {
+                                    *device_field = format!("{},{}", device_field, entry);
+                                }
+                            }
+                        }
+                    });
+                }
+
+                let rpc_nodes: Vec<String> = rpc_endpoints
+                    .split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !rpc_nodes.is_empty() {
+                    let rpc_color = egui::Color32::from_rgb(180, 120, 255);
+                    let mut rpc_idx = 0usize;
+                    for addr in rpc_nodes {
+                        let is_multi_gpu = addr.ends_with('+');
+                        let display_addr = addr.trim_end_matches('+');
+                        let count = if is_multi_gpu { 2 } else { 1 };
+                        for offset in 0..count {
+                            let idx = rpc_idx + offset;
+                            ui.horizontal_wrapped(|ui| {
+                                let (dr, _) =
+                                    ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                                ui.painter().circle_filled(dr.center(), 4.0, rpc_color);
+                                ui.label(
+                                    egui::RichText::new(format!("RPC{}: {}", idx, display_addr))
+                                        .size(12.5)
+                                        .color(pal.text_soft),
+                                );
+                                if is_multi_gpu {
+                                    ui.label(
+                                        egui::RichText::new("MULTI-GPU")
+                                            .size(10.5)
+                                            .color(pal.warn_yellow),
+                                    );
+                                }
+                                let rpc_entry = format!("RPC{}", idx);
+                                let already = device_field.split(',').any(|s| s.trim() == rpc_entry);
+                                if widgets::figma_auto_pill(
+                                    ui,
+                                    ui.id().with((id_salt, "rpc_add", idx)),
+                                    i18n::t(add_btn_key, lang),
+                                    false,
+                                    !already,
+                                    pal,
+                                )
+                                .clicked()
+                                {
+                                    if device_field.is_empty() {
+                                        *device_field = rpc_entry;
+                                    } else {
+                                        *device_field = format!("{},{}", device_field, rpc_entry);
+                                    }
+                                }
+                            });
+                        }
+                        rpc_idx += count;
+                    }
+                }
+            }
+        });
+}
+
+fn disp_quant_type(v: &str) -> String {
+    if v == "iq4_nl" {
+        return "IQ4_NL".to_string();
+    }
+    let mut c = v.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+pub fn render_for_dialog(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    pal: &Palette,
+    card_w: f32,
+) {
+    let _ = render(ui, settings, lang, "", None, pal, card_w);
+}
+
+pub fn render(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    search_highlight: &str,
+    _jump_anchor: Option<usize>,
+    pal: &Palette,
+    card_w: f32,
+) -> Vec<f32> {
+    let mut tops = Vec::with_capacity(16);
+    let inner_w = (card_w - 118.0).max(240.0);
+    let ext_q = search_highlight;
+
+    render_search_bar(ui, lang, pal, card_w);
 
     let server_path_valid = settings
         .server_path
@@ -80,656 +736,605 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
         .is_some_and(is_server_binary_name);
     let can_start = server_path_valid && !settings.model_path.as_os_str().is_empty();
 
-    // ── 上下文与批次 ──
-    widgets::card(
+    tops.push(card_context_batch(ui, settings, lang, ext_q, can_start, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_thinking_conversation(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_gpu_device(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_kv_cache(ui, settings, lang, ext_q, pal, card_w));
+    if settings.llama_cpp_type_effective().is_kvmem() {
+        ui.add_space(18.0);
+        tops.push(card_kvmem(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    }
+    ui.add_space(18.0);
+    tops.push(card_spec_decoding(ui, settings, lang, ext_q, pal, card_w));
+    ui.add_space(18.0);
+    tops.push(card_multimodal(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_threads(ui, settings, lang, ext_q, pal, card_w));
+    ui.add_space(18.0);
+    tops.push(card_sampling(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_samplers(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_structured_output(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_long_context(ui, settings, lang, ext_q, pal, card_w));
+    ui.add_space(18.0);
+    tops.push(card_adapter(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_runtime(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_loading(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    ui.add_space(18.0);
+    tops.push(card_embedding(ui, settings, lang, ext_q, pal, card_w));
+
+    ui.add_space(4.0);
+    tops
+}
+
+fn card_context_batch(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    can_start: bool,
+    pal: &Palette,
+    card_w: f32,
+    _inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
         ui,
-        i18n::t(i18n::Key::SectionContextBatch, lang),
-        accent,
+        i18n::t(Key::SectionContextBatch, lang),
+        pal,
+        card_w,
         |ui| {
             searchable(
                 ui,
-                &[i18n::t(i18n::Key::LabelNCtx, lang), "--ctx-size"],
-                accent,
+                &[i18n::t(Key::LabelNCtx, lang), "--ctx-size"],
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::LabelNCtx, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.context)
-                                .range(1..=1024)
-                                .speed(1),
-                        );
-                        ui.label("k");
-                        ui.small(i18n::t(i18n::Key::HintKUnit, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpNCtx, lang));
-                    });
-                },
-            );
-            ui.horizontal(|ui| {
-                if ui
-                    .add(winui::FluentButton::new(i18n::t(
-                        i18n::Key::BtnSetMaxContextVram,
-                        lang,
-                    )))
-                    .clicked()
-                    && can_start
-                    && settings.max_context_promise.0.is_none()
-                {
-                    // 克隆设置用于后台线程
-                    let settings_clone = settings.clone();
-                    let lang_clone = lang.clone();
-                    settings.max_context_promise = MaxContextPromiseWrapper(Some(
-                        Promise::spawn_thread("calc_max_context", move || {
-                            kv_cache::calc_max_context_facade(&settings_clone, &lang_clone)
-                        }),
-                    ));
-                }
-                // 检查 Promise 状态并更新结果（显示在按钮右侧）
-                if let Some(ref promise) = settings.max_context_promise.0 {
-                    match promise.ready() {
-                        Some(Ok(val)) => {
-                            settings.context = *val;
-                            settings.max_context_promise = MaxContextPromiseWrapper(None);
-                        }
-                        Some(Err(e)) => {
-                            log::warn!("[params_panel] calc_max_context 失败: {}", e);
-                            settings.max_context_promise = MaxContextPromiseWrapper(None);
-                        }
-                        None => {
-                            ui.small(egui::RichText::new("计算中...").weak());
-                        }
-                    }
-                }
-            });
-            // 批次大小 (--batch-size) (k)
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::EnableBatchSize, lang), "--batch-size"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_batch_size, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableBatchSize, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpBatchSize, lang));
-                    });
-                    if settings.enable_batch_size {
-                        ui.indent("batch_size_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelBatchSize, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.batch_size)
-                                        .range(0.0001..=16.0)
-                                        .speed(0.0001)
-                                        .fixed_decimals(4),
-                                ); // 0.0001k ~ 16k
-                                ui.label("k");
-                                ui.small(i18n::t(i18n::Key::HintKUnit, lang));
-                            });
-                        });
-                    }
-                },
-            );
-            // 物理批次大小 (--ubatch-size) (k)
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::EnableUBatchSize, lang), "--ubatch-size"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_ubatch_size, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableUBatchSize, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpUBatchSize, lang));
-                    });
-                    if settings.enable_ubatch_size {
-                        ui.indent("ubatch_size_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelUBatchSize, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.ubatch_size)
-                                        .range(0.0001..=16.0)
-                                        .speed(0.0001)
-                                        .fixed_decimals(4),
-                                ); // 0.0001k ~ 16k
-                                ui.label("k");
-                                ui.small(i18n::t(i18n::Key::HintKUnit, lang));
-                            });
-                        });
-                    }
-                },
-            );
-
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::EnableSessionTimeout, lang), "--timeout"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_session_timeout, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableSessionTimeout, lang));
-                        helper::help_button_inline(
+                    widgets::figma_field_header(
+                        ui,
+                        i18n::t(Key::LabelNCtx, lang),
+                        Some(i18n::t(Key::HelpNCtx, lang)),
+                        pal,
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                        widgets::figma_drag_value(
                             ui,
-                            i18n::t(i18n::Key::HelpSessionTimeout, lang),
+                            ui.id().with("ctx_size"),
+                            &mut settings.context,
+                            1..=1024,
+                            1.0,
+                            120.0,
+                            "k",
+                            pal,
                         );
+                        ui.label(
+                            egui::RichText::new(i18n::t(Key::HintKUnit, lang))
+                                .size(12.0)
+                                .color(pal.text_muted),
+                        );
+                        if widgets::figma_auto_pill(
+                            ui,
+                            ui.id().with("btn_max_ctx_vram"),
+                            i18n::t(Key::BtnSetMaxContextVram, lang),
+                            false,
+                            can_start && settings.max_context_promise.0.is_none(),
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            let s_clone = settings.clone();
+                            let l_clone = lang.clone();
+                            settings.max_context_promise =
+                                MaxContextPromiseWrapper(Some(Promise::spawn_thread(
+                                    "calc_max_context",
+                                    move || kv_cache::calc_max_context_facade(&s_clone, &l_clone),
+                                )));
+                        }
+                        if let Some(ref promise) = settings.max_context_promise.0 {
+                            match promise.ready() {
+                                Some(Ok(val)) => {
+                                    settings.context = *val;
+                                    settings.max_context_promise = MaxContextPromiseWrapper(None);
+                                }
+                                Some(Err(e)) => {
+                                    log::warn!("[params_panel] calc_max_context failed: {}", e);
+                                    settings.max_context_promise = MaxContextPromiseWrapper(None);
+                                }
+                                None => {
+                                    ui.add(egui::Spinner::new().color(pal.accent));
+                                }
+                            }
+                        }
                     });
-                    if settings.enable_session_timeout {
-                        ui.indent("session_timeout_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelSessionTimeout, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.session_timeout)
-                                        .range(60..=3600)
-                                        .speed(10),
-                                ); // 60~3600秒，步进10
-                                ui.label(i18n::t(i18n::Key::HintSUnit, lang));
-                            });
-                        });
-                    }
                 },
             );
+            ui.add_space(10.0);
 
+            enable_drag_num(
+                ui,
+                "batch_size",
+                ext_q,
+                &[i18n::t(Key::EnableBatchSize, lang), "--batch-size"],
+                &mut settings.enable_batch_size,
+                &mut settings.batch_size,
+                Key::EnableBatchSize,
+                Key::LabelBatchSize,
+                Some(Key::HelpBatchSize),
+                Some("k"),
+                Some(Key::HintKUnit),
+                0.0001..=16.0,
+                0.0001,
+                pal,
+                lang,
+            );
+            enable_drag_num(
+                ui,
+                "ubatch_size",
+                ext_q,
+                &[i18n::t(Key::EnableUBatchSize, lang), "--ubatch-size"],
+                &mut settings.enable_ubatch_size,
+                &mut settings.ubatch_size,
+                Key::EnableUBatchSize,
+                Key::LabelUBatchSize,
+                Some(Key::HelpUBatchSize),
+                Some("k"),
+                Some(Key::HintKUnit),
+                0.0001..=16.0,
+                0.0001,
+                pal,
+                lang,
+            );
+            enable_drag_num(
+                ui,
+                "session_timeout",
+                ext_q,
+                &[i18n::t(Key::EnableSessionTimeout, lang), "--timeout"],
+                &mut settings.enable_session_timeout,
+                &mut settings.session_timeout,
+                Key::EnableSessionTimeout,
+                Key::LabelSessionTimeout,
+                Some(Key::HelpSessionTimeout),
+                Some(i18n::t(Key::HintSUnit, lang)),
+                None,
+                60..=3600,
+                10.0,
+                pal,
+                lang,
+            );
+
+            // KV Cache 占用估算
             searchable(
                 ui,
+                &[i18n::t(Key::LabelKvCacheRatio, lang), "kv-cache-ratio"],
+                ext_q,
+                pal,
+                |ui| {
+                    widgets::figma_field_header(
+                        ui,
+                        i18n::t(Key::LabelKvCacheRatio, lang),
+                        Some(i18n::t(Key::HelpKvCacheRatio, lang)),
+                        pal,
+                    );
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                        widgets::figma_drag_value(
+                            ui,
+                            ui.id().with("kv_cache_ratio"),
+                            &mut settings.kv_cache_ratio,
+                            0.0..=1.0,
+                            0.01,
+                            110.0,
+                            "",
+                            pal,
+                        );
+                        ui.label(
+                            egui::RichText::new(i18n::t(Key::HintKvCacheRatio, lang))
+                                .size(12.0)
+                                .color(pal.text_muted),
+                        );
+                        if widgets::figma_auto_pill(
+                            ui,
+                            ui.id().with("btn_calc_kv_cache"),
+                            i18n::t(Key::BtnCalcKvCache, lang),
+                            false,
+                            can_start && settings.kv_cache_promise.0.is_none(),
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            let s_clone = settings.clone();
+                            let l_clone = lang.clone();
+                            settings.kv_cache_promise =
+                                KvCachePromiseWrapper(Some(Promise::spawn_thread(
+                                    "calc_kv_cache",
+                                    move || kv_cache::calc_and_format(&s_clone, &l_clone),
+                                )));
+                        }
+                        if let Some(ref promise) = settings.kv_cache_promise.0 {
+                            match promise.ready() {
+                                Some(Ok(result)) => {
+                                    settings.kv_cache_result = Some(format!(
+                                        "{} {}",
+                                        i18n::t(Key::LabelKvCacheResult, lang),
+                                        result
+                                    ));
+                                    settings.kv_cache_promise = KvCachePromiseWrapper(None);
+                                }
+                                Some(Err(e)) => {
+                                    settings.kv_cache_result = Some(format!("Warning: {}", e));
+                                    settings.kv_cache_promise = KvCachePromiseWrapper(None);
+                                }
+                                None => {
+                                    ui.add(egui::Spinner::new().color(pal.accent));
+                                }
+                            }
+                        } else if let Some(ref res) = settings.kv_cache_result {
+                            ui.label(egui::RichText::new(res).size(12.5).color(pal.accent));
+                        }
+                    });
+                },
+            );
+            ui.add_space(10.0);
+
+            enable_chips_str(
+                ui,
+                "flash_attn",
+                ext_q,
+                &[i18n::t(Key::EnableFlashAttn, lang), "--flash-attn"],
+                &mut settings.enable_flash_attn,
+                &mut settings.flash_attn,
+                Key::EnableFlashAttn,
+                Key::LabelFlashAttn,
+                Some(Key::HelpFlashAttn),
+                None,
                 &[
-                    i18n::t(i18n::Key::LabelKvCacheRatio, lang),
-                    "kv-cache-ratio",
+                    ("on", i18n::t(Key::FaModeOn, lang)),
+                    ("off", i18n::t(Key::FaModeOff, lang)),
+                    ("auto", i18n::t(Key::FaModeAuto, lang)),
                 ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::LabelKvCacheRatio, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.kv_cache_ratio)
-                                .range(0.0..=1.0)
-                                .speed(0.01),
-                        );
-                        ui.small(i18n::t(i18n::Key::HintKvCacheRatio, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpKvCacheRatio, lang));
-                    });
-                },
+                pal,
+                lang,
+            );
+            enable_chips_str(
+                ui,
+                "fit_mode",
+                ext_q,
+                &[i18n::t(Key::EnableFit, lang), "--fit"],
+                &mut settings.enable_fit,
+                &mut settings.fit,
+                Key::EnableFit,
+                Key::LabelFit,
+                Some(Key::HelpFit),
+                None,
+                &[
+                    ("on", i18n::t(Key::FitModeOn, lang)),
+                    ("off", i18n::t(Key::FitModeOff, lang)),
+                ],
+                pal,
+                lang,
             );
 
-            ui.horizontal(|ui| {
-                if ui
-                    .add(winui::FluentButton::new(i18n::t(
-                        i18n::Key::BtnCalcKvCache,
-                        lang,
-                    )))
-                    .clicked()
-                    && can_start
-                    && settings.kv_cache_promise.0.is_none()
-                {
-                    // 克隆设置用于后台线程
-                    let settings_clone = settings.clone();
-                    let lang_clone = lang.clone();
-                    settings.kv_cache_promise = KvCachePromiseWrapper(Some(Promise::spawn_thread(
-                        "calc_kv_cache",
-                        move || kv_cache::calc_and_format(&settings_clone, &lang_clone),
-                    )));
-                }
-                // 检查 Promise 状态并更新结果
-                if let Some(ref promise) = settings.kv_cache_promise.0 {
-                    match promise.ready() {
-                        Some(Ok(result)) => {
-                            settings.kv_cache_result = Some(format!(
-                                "{} {}",
-                                i18n::t(i18n::Key::LabelKvCacheResult, lang),
-                                result
-                            ));
-                            settings.kv_cache_promise = KvCachePromiseWrapper(None);
-                        }
-                        Some(Err(e)) => {
-                            settings.kv_cache_result = Some(format!("⚠ {}", e));
-                            settings.kv_cache_promise = KvCachePromiseWrapper(None);
-                        }
-                        None => {
-                            ui.small(egui::RichText::new("计算中...").weak());
-                        }
-                    }
-                } else if let Some(ref result) = settings.kv_cache_result {
-                    ui.small(egui::RichText::new(result).weak());
-                }
-            });
-
-            // ── Flash Attention（上下文与批次 子项）──
+            // --fit-target
             searchable(
                 ui,
-                &[i18n::t(i18n::Key::EnableFlashAttn, lang), "--flash-attn"],
-                accent,
+                &[i18n::t(Key::EnableFitTarget, lang), "--fit-target"],
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_flash_attn, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableFlashAttn, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpFlashAttn, lang));
-                    });
-                    if settings.enable_flash_attn {
-                        ui.indent("flash_attn_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelFlashAttn, lang));
-                                let fa_vals = ["on", "off", "auto"];
-                                let fa_labels = [
-                                    i18n::t(i18n::Key::FaModeOn, lang),
-                                    i18n::t(i18n::Key::FaModeOff, lang),
-                                    i18n::t(i18n::Key::FaModeAuto, lang),
-                                ];
-                                let mut fa_idx = fa_vals
-                                    .iter()
-                                    .position(|v| *v == settings.flash_attn)
-                                    .unwrap_or(2);
-                                widgets::segmented(ui, &fa_labels, &mut fa_idx, accent);
-                                settings.flash_attn = fa_vals[fa_idx].to_string();
-                            });
-                        });
-                    }
-                },
-            );
-            // ── 内存自动调优 --fit ──
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::EnableFit, lang), "--fit"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_fit, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableFit, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpFit, lang));
-                    });
-                    if settings.enable_fit {
-                        ui.indent("fit_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelFit, lang));
-                                let fit_vals = ["on", "off"];
-                                let fit_labels = [
-                                    i18n::t(i18n::Key::FitModeOn, lang),
-                                    i18n::t(i18n::Key::FitModeOff, lang),
-                                ];
-                                let mut fit_idx = fit_vals
-                                    .iter()
-                                    .position(|v| *v == settings.fit)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &fit_labels, &mut fit_idx, accent);
-                                settings.fit = fit_vals[fit_idx].to_string();
-                            });
-                        });
-                    }
-                },
-            );
-            // ── 显存预留 --fit-target ──
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::EnableFitTarget, lang), "--fit-target"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_fit_target, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableFitTarget, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpFitTarget, lang));
-                    });
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("en_fit_target"),
+                        &mut settings.enable_fit_target,
+                        i18n::t(Key::EnableFitTarget, lang),
+                        Some(i18n::t(Key::HelpFitTarget, lang)),
+                        pal,
+                    );
                     if settings.enable_fit_target {
-                        ui.indent("fit_target_opt", |ui| {
+                        ui.add_space(6.0);
+                        ui.indent("fit_target_ind", |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelFitTarget, lang));
-                                // 数字输入：解析首个值（多卡值为逗号分隔，其余段保留不动）
+                                ui.label(
+                                    egui::RichText::new(i18n::t(Key::LabelFitTarget, lang))
+                                        .size(13.0)
+                                        .color(pal.text_soft),
+                                );
                                 let (first, rest) = {
                                     let mut parts = settings.fit_target.splitn(2, ',');
                                     (
-                                        parts.next().unwrap_or("").trim(),
+                                        parts.next().unwrap_or("").trim().to_string(),
                                         parts.next().map(|s| s.trim().to_string()),
                                     )
                                 };
-                                let mut fit_target_num = first.parse::<u32>().unwrap_or(1024);
-                                let response = ui.add(
-                                    egui::DragValue::new(&mut fit_target_num)
-                                        .range(0..=1048576)
-                                        .speed(64),
-                                );
-                                if response.changed() {
+                                let mut num = first.parse::<u32>().unwrap_or(1024);
+                                if widgets::figma_drag_value(
+                                    ui,
+                                    ui.id().with("fit_target_dv"),
+                                    &mut num,
+                                    0..=1048576,
+                                    64.0,
+                                    130.0,
+                                    " MiB",
+                                    pal,
+                                ) {
                                     settings.fit_target = match &rest {
-                                        Some(r) if !r.is_empty() => {
-                                            format!("{},{}", fit_target_num, r)
-                                        }
-                                        _ => fit_target_num.to_string(),
+                                        Some(r) if !r.is_empty() => format!("{},{}", num, r),
+                                        _ => num.to_string(),
                                     };
                                 }
-                                ui.label("MiB");
                             });
                         });
                     }
                 },
             );
-            // ── 最小上下文 --fit-ctx ──
-            searchable(
+            ui.add_space(8.0);
+
+            enable_drag_num(
                 ui,
-                &[i18n::t(i18n::Key::EnableFitCtx, lang), "--fit-ctx"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_fit_ctx, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableFitCtx, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpFitCtx, lang));
-                    });
-                    if settings.enable_fit_ctx {
-                        ui.indent("fit_ctx_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelFitCtx, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.fit_ctx)
-                                        .range(1..=1024)
-                                        .speed(1),
-                                );
-                                ui.label("k");
-                                ui.small(i18n::t(i18n::Key::HintKUnit, lang));
-                            });
-                        });
-                    }
-                },
+                "fit_ctx",
+                ext_q,
+                &[i18n::t(Key::EnableFitCtx, lang), "--fit-ctx"],
+                &mut settings.enable_fit_ctx,
+                &mut settings.fit_ctx,
+                Key::EnableFitCtx,
+                Key::LabelFitCtx,
+                Some(Key::HelpFitCtx),
+                Some("k"),
+                Some(Key::HintKUnit),
+                1..=1024,
+                1.0,
+                pal,
+                lang,
             );
         },
     );
+    r.min.y
+}
 
-    // ── 思考与会话 ──
-    widgets::card(
+fn card_thinking_conversation(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
         ui,
-        i18n::t(i18n::Key::SectionThinkingConversation, lang),
-        accent,
+        i18n::t(Key::SectionThinkingConversation, lang),
+        pal,
+        card_w,
         |ui| {
-            // 思考子区标题
-            // ★ 不用 .strong()（浅色模式下 strong_text_color=白色→隐形），改用显式主文本色
             ui.label(
-                egui::RichText::new(i18n::t(i18n::Key::SubSectionThinking, lang))
-                    .color(ui.visuals().text_color())
-                    .strong(),
+                egui::RichText::new(i18n::t(Key::SubSectionThinking, lang))
+                    .size(13.0)
+                    .strong()
+                    .color(pal.text_muted),
             );
+            ui.add_space(8.0);
 
-            // 推理模式 (--reasoning)
-            searchable(
+            enable_chips_str(
                 ui,
+                "reasoning",
+                ext_q,
                 &[
-                    i18n::t(i18n::Key::EnableReasoning, lang),
-                    i18n::t(i18n::Key::LabelReasoning, lang),
+                    i18n::t(Key::EnableReasoning, lang),
+                    i18n::t(Key::LabelReasoning, lang),
                     "--reasoning",
                 ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_reasoning, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableReasoning, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--reasoning", lang));
-                    });
-                    if settings.enable_reasoning {
-                        ui.indent("reasoning_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelReasoning, lang));
-                                let r_vals = ["auto", "on", "off"];
-                                let r_labels = [
-                                    i18n::t(i18n::Key::ReasoningModeAuto, lang),
-                                    i18n::t(i18n::Key::ReasoningModeOn, lang),
-                                    i18n::t(i18n::Key::ReasoningModeOff, lang),
-                                ];
-                                let mut r_idx = r_vals
-                                    .iter()
-                                    .position(|v| *v == settings.reasoning)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &r_labels, &mut r_idx, accent);
-                                settings.reasoning = r_vals[r_idx].to_string();
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpReasoning, lang),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-
-            // 思考格式 (--reasoning-format)
-            searchable(
-                ui,
+                &mut settings.enable_reasoning,
+                &mut settings.reasoning,
+                Key::EnableReasoning,
+                Key::LabelReasoning,
+                Some(Key::HelpReasoning),
+                None,
                 &[
-                    i18n::t(i18n::Key::EnableReasoningFormat, lang),
-                    i18n::t(i18n::Key::LabelReasoningFormat, lang),
+                    ("auto", i18n::t(Key::ReasoningModeAuto, lang)),
+                    ("on", i18n::t(Key::ReasoningModeOn, lang)),
+                    ("off", i18n::t(Key::ReasoningModeOff, lang)),
+                ],
+                pal,
+                lang,
+            );
+            enable_chips_str(
+                ui,
+                "reasoning_fmt",
+                ext_q,
+                &[
+                    i18n::t(Key::EnableReasoningFormat, lang),
+                    i18n::t(Key::LabelReasoningFormat, lang),
                     "--reasoning-format",
                 ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_reasoning_format, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableReasoningFormat, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--reasoning-format", lang));
-                    });
-                    if settings.enable_reasoning_format {
-                        ui.indent("reasoning_format_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelReasoningFormat, lang));
-                                let rf_vals = ["auto", "none", "deepseek", "deepseek-legacy"];
-                                let rf_labels = [
-                                    i18n::t(i18n::Key::ReasoningFormatAuto, lang),
-                                    i18n::t(i18n::Key::ReasoningFormatNone, lang),
-                                    i18n::t(i18n::Key::ReasoningFormatDeepseek, lang),
-                                    i18n::t(i18n::Key::ReasoningFormatDeepseekLegacy, lang),
-                                ];
-                                let mut rf_idx = rf_vals
-                                    .iter()
-                                    .position(|v| *v == settings.reasoning_format)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &rf_labels, &mut rf_idx, accent);
-                                settings.reasoning_format = rf_vals[rf_idx].to_string();
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpReasoningFormat, lang),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-
-            // 推理强度 (--reasoning-effort)：纯字符串值；default = 不拼接
-            searchable(
-                ui,
+                &mut settings.enable_reasoning_format,
+                &mut settings.reasoning_format,
+                Key::EnableReasoningFormat,
+                Key::LabelReasoningFormat,
+                Some(Key::HelpReasoningFormat),
+                None,
                 &[
-                    i18n::t(i18n::Key::EnableReasoningEffort, lang),
-                    i18n::t(i18n::Key::LabelReasoningEffort, lang),
+                    ("auto", i18n::t(Key::ReasoningFormatAuto, lang)),
+                    ("none", i18n::t(Key::ReasoningFormatNone, lang)),
+                    ("deepseek", i18n::t(Key::ReasoningFormatDeepseek, lang)),
+                    ("deepseek-legacy", i18n::t(Key::ReasoningFormatDeepseekLegacy, lang)),
+                ],
+                pal,
+                lang,
+            );
+            enable_chips_str(
+                ui,
+                "reasoning_effort",
+                ext_q,
+                &[
+                    i18n::t(Key::EnableReasoningEffort, lang),
+                    i18n::t(Key::LabelReasoningEffort, lang),
                     "--reasoning-effort",
                 ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_reasoning_effort, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableReasoningEffort, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--reasoning-effort", lang));
-                    });
-                    if settings.enable_reasoning_effort {
-                        let effort_vals = [
-                            "default", "minimal", "low", "medium", "high", "xhigh", "max",
-                        ];
-                        let effort_labels = [
-                            i18n::t(i18n::Key::EffortDefault, lang),
-                            i18n::t(i18n::Key::EffortMinimal, lang),
-                            i18n::t(i18n::Key::EffortLow, lang),
-                            i18n::t(i18n::Key::EffortMedium, lang),
-                            i18n::t(i18n::Key::EffortHigh, lang),
-                            i18n::t(i18n::Key::EffortXhigh, lang),
-                            i18n::t(i18n::Key::EffortMax, lang),
-                        ];
-                        ui.indent("reasoning_effort_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelReasoningEffort, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpReasoningEffort, lang),
-                                );
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-
-                                for (i, opt) in effort_vals.iter().enumerate() {
-                                    let selected = settings.reasoning_effort == *opt;
-                                    if ui.selectable_label(selected, effort_labels[i]).clicked() {
-                                        settings.reasoning_effort = opt.to_string();
-                                    }
-                                }
-                            });
-                        });
-                    }
-                },
-            );
-
-            // 保留思考 (--reasoning-preserve)
-            searchable(
-                ui,
+                &mut settings.enable_reasoning_effort,
+                &mut settings.reasoning_effort,
+                Key::EnableReasoningEffort,
+                Key::LabelReasoningEffort,
+                Some(Key::HelpReasoningEffort),
+                None,
                 &[
-                    i18n::t(i18n::Key::EnableReasoningPreserve, lang),
-                    i18n::t(i18n::Key::LabelReasoningPreserve, lang),
+                    ("", i18n::t(Key::EffortDefault, lang)),
+                    ("minimal", i18n::t(Key::EffortMinimal, lang)),
+                    ("low", i18n::t(Key::EffortLow, lang)),
+                    ("medium", i18n::t(Key::EffortMedium, lang)),
+                    ("high", i18n::t(Key::EffortHigh, lang)),
+                    ("xhigh", i18n::t(Key::EffortXhigh, lang)),
+                    ("max", i18n::t(Key::EffortMax, lang)),
+                ],
+                pal,
+                lang,
+            );
+            enable_bool_sub(
+                ui,
+                "reasoning_preserve",
+                ext_q,
+                &[
+                    i18n::t(Key::EnableReasoningPreserve, lang),
+                    i18n::t(Key::LabelReasoningPreserve, lang),
                     "--reasoning-preserve",
                 ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_reasoning_preserve, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableReasoningPreserve, lang));
-                        helper::help_button_inline(
-                            ui,
-                            &i18n::arg_hint("--reasoning-preserve / --no-reasoning-preserve", lang),
-                        );
-                    });
-                    if settings.enable_reasoning_preserve {
-                        ui.indent("reasoning_preserve_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                widgets::toggle(ui, &mut settings.reasoning_preserve, "", accent);
-                                ui.label(i18n::t(i18n::Key::LabelReasoningPreserve, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpReasoningPreserve, lang),
-                                );
-                            });
-                        });
-                    }
-                },
+                &mut settings.enable_reasoning_preserve,
+                &mut settings.reasoning_preserve,
+                Key::EnableReasoningPreserve,
+                Key::LabelReasoningPreserve,
+                Some(Key::HelpReasoningPreserve),
+                None,
+                pal,
+                lang,
             );
-
-            // 思考预算 (--reasoning-budget)
-            searchable(
+            enable_drag_num(
                 ui,
+                "reasoning_budget",
+                ext_q,
                 &[
-                    i18n::t(i18n::Key::EnableReasoningBudget, lang),
-                    i18n::t(i18n::Key::LabelReasoningBudget, lang),
+                    i18n::t(Key::EnableReasoningBudget, lang),
+                    i18n::t(Key::LabelReasoningBudget, lang),
                     "--reasoning-budget",
                 ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_reasoning_budget, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableReasoningBudget, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--reasoning-budget", lang));
-                    });
-                    if settings.enable_reasoning_budget {
-                        ui.indent("reasoning_budget_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelReasoningBudget, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.reasoning_budget)
-                                        .range(-1..=32768)
-                                        .speed(1),
-                                );
-                                ui.small(i18n::t(i18n::Key::HintReasoningBudget, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpReasoningBudget, lang),
-                                );
-                            });
-                        });
-                    }
-                },
+                &mut settings.enable_reasoning_budget,
+                &mut settings.reasoning_budget,
+                Key::EnableReasoningBudget,
+                Key::LabelReasoningBudget,
+                Some(Key::HelpReasoningBudget),
+                None,
+                Some(Key::HintReasoningBudget),
+                -1..=32768,
+                1.0,
+                pal,
+                lang,
             );
 
+            ui.add_space(6.0);
             ui.separator();
-
-            // 会话子区标题
-            // ★ 不用 .strong()（浅色模式下 strong_text_color=白色→隐形），改用显式主文本色
+            ui.add_space(10.0);
             ui.label(
-                egui::RichText::new(i18n::t(i18n::Key::SubSectionChat, lang))
-                    .color(ui.visuals().text_color())
-                    .strong(),
+                egui::RichText::new(i18n::t(Key::SubSectionChat, lang))
+                    .size(13.0)
+                    .strong()
+                    .color(pal.text_muted),
             );
+            ui.add_space(8.0);
 
-            // Jinja 对话模板引擎开关：外层启用开关统管 --jinja / --chat-template / --chat-template-file
             searchable(
                 ui,
                 &[
-                    i18n::t(i18n::Key::EnableJinja, lang),
-                    i18n::t(i18n::Key::CheckboxJinja, lang),
-                    i18n::t(i18n::Key::LabelChatTemplate, lang),
-                    i18n::t(i18n::Key::LabelChatTemplateFile, lang),
+                    i18n::t(Key::EnableJinja, lang),
+                    i18n::t(Key::CheckboxJinja, lang),
+                    i18n::t(Key::LabelChatTemplate, lang),
+                    i18n::t(Key::LabelChatTemplateFile, lang),
                     "--jinja",
                     "--chat-template",
                     "--chat-template-file",
                 ],
-                accent,
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_jinja, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableJinja, lang));
-                        helper::help_button_inline(
-                            ui,
-                            &i18n::arg_hint(
-                                "--jinja / --no-jinja / --chat-template / --chat-template-file",
-                                lang,
-                            ),
-                        );
-                    });
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("enable_jinja"),
+                        &mut settings.enable_jinja,
+                        i18n::t(Key::EnableJinja, lang),
+                        None,
+                        pal,
+                    );
                     if settings.enable_jinja {
-                        ui.indent("jinja_opt", |ui| {
+                        ui.add_space(6.0);
+                        ui.indent("jinja_ind", |ui| {
+                            widgets::figma_toggle_row(
+                                ui,
+                                ui.id().with("jinja_enabled"),
+                                &mut settings.jinja_enabled,
+                                i18n::t(Key::CheckboxJinja, lang),
+                                Some(i18n::t(Key::HelpJinja, lang)),
+                                pal,
+                            );
+                            ui.add_space(8.0);
+                            plain_text_row(
+                                ui,
+                                "chat_template",
+                                ext_q,
+                                &["--chat-template"],
+                                &mut settings.chat_template,
+                                Key::LabelChatTemplate,
+                                Some(Key::HelpChatTemplate),
+                                Some(Key::HintChatTemplate),
+                                (inner_w - 40.0).max(200.0),
+                                pal,
+                                lang,
+                            );
+                            widgets::figma_field_header(
+                                ui,
+                                i18n::t(Key::LabelChatTemplateFile, lang),
+                                Some(i18n::t(Key::HelpChatTemplateFile, lang)),
+                                pal,
+                            );
+                            ui.add_space(4.0);
+                            let mut file_str = settings.chat_template_file.to_string_lossy().to_string();
                             ui.horizontal(|ui| {
-                                widgets::toggle(ui, &mut settings.jinja_enabled, "", accent);
-                                ui.label(i18n::t(i18n::Key::CheckboxJinja, lang));
-                                helper::help_button_inline(ui, i18n::t(i18n::Key::HelpJinja, lang));
-                            });
-
-                            // 对话模板 (--chat-template)
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelChatTemplate, lang));
-                                ui.add(winui::FluentTextEdit::new(&mut settings.chat_template));
-                                ui.small(i18n::t(i18n::Key::HintChatTemplate, lang));
-                                helper::help_button_inline(
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                if widgets::figma_input_box(
                                     ui,
-                                    i18n::t(i18n::Key::HelpChatTemplate, lang),
-                                );
-                            });
-
-                            // 对话模板文件 (--chat-template-file)
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelChatTemplateFile, lang));
-                                let mut file_str =
-                                    settings.chat_template_file.to_string_lossy().to_string();
-                                let response = ui.add(winui::FluentTextEdit::new(&mut file_str));
-                                if response.changed() {
-                                    settings.chat_template_file =
-                                        std::path::PathBuf::from(&file_str);
+                                    ui.id().with("chat_tpl_file_in"),
+                                    &mut file_str,
+                                    (inner_w - 140.0).max(160.0),
+                                    "",
+                                    pal,
+                                ) {
+                                    settings.chat_template_file = std::path::PathBuf::from(&file_str);
                                 }
-                                if ui
-                                    .add(winui::FluentButton::new(i18n::t(
-                                        i18n::Key::BtnBrowse,
-                                        lang,
-                                    )))
-                                    .clicked()
+                                if widgets::figma_auto_pill(
+                                    ui,
+                                    ui.id().with("chat_tpl_browse"),
+                                    i18n::t(Key::BtnBrowse, lang),
+                                    false,
+                                    true,
+                                    pal,
+                                )
+                                .clicked()
                                 {
                                     if let Some(path) = rfd::FileDialog::new()
-                                        .set_title(i18n::t(
-                                            i18n::Key::DialogSelectChatTemplate,
-                                            lang,
-                                        ))
+                                        .set_title(i18n::t(Key::DialogSelectChatTemplate, lang))
                                         .add_filter(
-                                            i18n::t(i18n::Key::FilterTextFiles, lang),
-                                            &["txt", "jinja", "j2"],
+                                            i18n::t(Key::FilterTextFiles, lang),
+                                            &["jinja", "txt", "json"],
                                         )
                                         .pick_file()
                                     {
                                         settings.chat_template_file = path;
                                     }
                                 }
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpChatTemplateFile, lang),
-                                );
                             });
                         });
                     }
@@ -737,306 +1342,363 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
             );
         },
     );
+    r.min.y
+}
 
-    // ── GPU 与设备分配 ──
-    widgets::card(
+fn card_gpu_device(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
         ui,
-        i18n::t(i18n::Key::SectionGpuDevice, lang),
-        accent,
+        i18n::t(Key::SectionGpuDevice, lang),
+        pal,
+        card_w,
         |ui| {
+            // --n-gpu-layers
             searchable(
                 ui,
                 &[
-                    i18n::t(i18n::Key::EnableGpuLayers, lang),
-                    i18n::t(i18n::Key::LabelGpuDevice, lang),
-                    "--gpu-layers",
+                    i18n::t(Key::EnableGpuLayers, lang),
+                    i18n::t(Key::LabelGpuDevice, lang),
+                    "--n-gpu-layers",
                 ],
-                accent,
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_gpu_layers, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableGpuLayers, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpGpuDevice, lang));
-                    });
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("en_gpu_layers"),
+                        &mut settings.enable_gpu_layers,
+                        i18n::t(Key::EnableGpuLayers, lang),
+                        Some(i18n::t(Key::HelpGpuDevice, lang)),
+                        pal,
+                    );
                     if settings.enable_gpu_layers {
-                        let mut gpu_layers = match settings.gpu_layers_mode {
-                            GpuLayersMode::Cpu => 0usize,
-                            GpuLayersMode::All => 256usize,
-                            GpuLayersMode::Manual(n) => n,
-                        };
-
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::LabelGpuDevice, lang));
-                            let gm_labels = [
-                                i18n::t(i18n::Key::GpuModeAuto, lang),
-                                i18n::t(i18n::Key::GpuModeAll, lang),
-                                i18n::t(i18n::Key::GpuModeManual, lang),
-                            ];
-                            let mut gm_idx = match settings.gpu_layers_mode {
-                                GpuLayersMode::Cpu => 0,
-                                GpuLayersMode::All => 1,
-                                GpuLayersMode::Manual(_) => 2,
+                        ui.add_space(6.0);
+                        ui.indent("gpu_layers_ind", |ui| {
+                            let mut gpu_layers = match settings.gpu_layers_mode {
+                                GpuLayersMode::Cpu => 0usize,
+                                GpuLayersMode::All => 256usize,
+                                GpuLayersMode::Manual(n) => n,
                             };
-                            widgets::segmented(ui, &gm_labels, &mut gm_idx, accent);
-                            match gm_idx {
-                                0 => settings.gpu_layers_mode = GpuLayersMode::Cpu,
-                                1 => settings.gpu_layers_mode = GpuLayersMode::All,
-                                2 => settings.gpu_layers_mode = GpuLayersMode::Manual(gpu_layers),
-                                _ => {}
+                            let chips = [
+                                (
+                                    i18n::t(Key::GpuModeAuto, lang),
+                                    matches!(settings.gpu_layers_mode, GpuLayersMode::Cpu),
+                                ),
+                                (
+                                    i18n::t(Key::GpuModeAll, lang),
+                                    matches!(settings.gpu_layers_mode, GpuLayersMode::All),
+                                ),
+                                (
+                                    i18n::t(Key::GpuModeManual, lang),
+                                    matches!(settings.gpu_layers_mode, GpuLayersMode::Manual(_)),
+                                ),
+                            ];
+                            if let Some(idx) = widgets::figma_chip_group(
+                                ui,
+                                ui.id().with("gpu_layers_mode"),
+                                &chips,
+                                pal,
+                            ) {
+                                settings.gpu_layers_mode = match idx {
+                                    0 => GpuLayersMode::Cpu,
+                                    1 => GpuLayersMode::All,
+                                    _ => GpuLayersMode::Manual(gpu_layers),
+                                };
+                            }
+                            if let GpuLayersMode::Manual(_) = settings.gpu_layers_mode {
+                                ui.add_space(6.0);
+                                ui.horizontal(|ui| {
+                                    widgets::figma_drag_value(
+                                        ui,
+                                        ui.id().with("gpu_layers_manual_val"),
+                                        &mut gpu_layers,
+                                        0..=256,
+                                        1.0,
+                                        110.0,
+                                        "",
+                                        pal,
+                                    );
+                                    ui.label(
+                                        egui::RichText::new(i18n::t(Key::HintGpuDevice, lang))
+                                            .size(12.0)
+                                            .color(pal.text_muted),
+                                    );
+                                });
+                                settings.gpu_layers_mode = GpuLayersMode::Manual(gpu_layers);
                             }
                         });
-                        // 手动模式下显示层数输入
-                        if let GpuLayersMode::Manual(_) = settings.gpu_layers_mode {
-                            ui.indent("manual_gpu_layers_options", |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(i18n::t(i18n::Key::LabelGpuDevice, lang));
-                                    ui.add(egui::DragValue::new(&mut gpu_layers).range(0..=256));
-                                    ui.small(i18n::t(i18n::Key::HintGpuDevice, lang));
-                                });
-                            });
-                            settings.gpu_layers_mode = GpuLayersMode::Manual(gpu_layers);
-                        }
                     }
                 },
             );
-            // 延迟加载大型张量
-            searchable(
+            ui.add_space(8.0);
+
+            enable_chips_str(
                 ui,
+                "tensor_read_lazy",
+                ext_q,
                 &[
-                    i18n::t(i18n::Key::EnableTensorReadLazy, lang),
-                    i18n::t(i18n::Key::LabelTensorReadLazy, lang),
-                    "--lazy-mode",
+                    i18n::t(Key::EnableTensorReadLazy, lang),
+                    i18n::t(Key::LabelTensorReadLazy, lang),
+                    "--tensor-read-lazy",
                 ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_tensor_read_lazy, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableTensorReadLazy, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--lazy-mode", lang));
-                    });
-                    if settings.enable_tensor_read_lazy {
-                        ui.indent("tensor_read_lazy_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelTensorReadLazy, lang));
-                                let trl_vals = ["auto", "on", "off"];
-                                let trl_labels = [
-                                    i18n::t(i18n::Key::TensorReadLazyAuto, lang),
-                                    i18n::t(i18n::Key::TensorReadLazyOn, lang),
-                                    i18n::t(i18n::Key::TensorReadLazyOff, lang),
-                                ];
-                                let mut trl_idx = trl_vals
-                                    .iter()
-                                    .position(|v| *v == settings.tensor_read_lazy)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &trl_labels, &mut trl_idx, accent);
-                                settings.tensor_read_lazy = trl_vals[trl_idx].to_string();
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpTensorReadLazy, lang),
-                                );
-                            });
-                        });
-                    }
-                },
+                &mut settings.enable_tensor_read_lazy,
+                &mut settings.tensor_read_lazy,
+                Key::EnableTensorReadLazy,
+                Key::LabelTensorReadLazy,
+                Some(Key::HelpTensorReadLazy),
+                None,
+                &[
+                    ("auto", i18n::t(Key::TensorReadLazyAuto, lang)),
+                    ("on", i18n::t(Key::TensorReadLazyOn, lang)),
+                    ("off", i18n::t(Key::TensorReadLazyOff, lang)),
+                ],
+                pal,
+                lang,
             );
-            // 拆分模式
+
+            // --split-mode & --tensor-split
             searchable(
                 ui,
                 &[
-                    i18n::t(i18n::Key::EnableSplitMode, lang),
-                    i18n::t(i18n::Key::LabelSplitMode, lang),
-                    i18n::t(i18n::Key::LabelTensorSplit, lang),
+                    i18n::t(Key::EnableSplitMode, lang),
+                    i18n::t(Key::LabelSplitMode, lang),
+                    i18n::t(Key::LabelTensorSplit, lang),
                     "--split-mode",
                     "--tensor-split",
                 ],
-                accent,
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_split_mode, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableSplitMode, lang));
-                        helper::help_button_inline(
-                            ui,
-                            &i18n::arg_hint("--split-mode / --tensor-split", lang),
-                        );
-                    });
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("en_split_mode"),
+                        &mut settings.enable_split_mode,
+                        i18n::t(Key::EnableSplitMode, lang),
+                        Some(i18n::t(Key::HelpSplitMode, lang)),
+                        pal,
+                    );
                     if settings.enable_split_mode {
-                        ui.indent("split_mode_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelSplitMode, lang));
-                                let sm_vals = ["none", "layer", "tensor"];
-                                let sm_labels = [
-                                    i18n::t(i18n::Key::SplitModeNone, lang),
-                                    i18n::t(i18n::Key::SplitModeLayer, lang),
-                                    i18n::t(i18n::Key::SplitModeTensor, lang),
-                                ];
-                                let mut sm_idx = sm_vals
-                                    .iter()
-                                    .position(|v| *v == settings.split_mode)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &sm_labels, &mut sm_idx, accent);
-                                settings.split_mode = sm_vals[sm_idx].to_string();
-                                ui.small(i18n::t(i18n::Key::HintSplitMode, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpSplitMode, lang),
-                                );
-                            });
-                            // 张量拆分比例
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelTensorSplit, lang));
-                                ui.add(winui::FluentTextEdit::new(&mut settings.tensor_split));
-                                ui.small(i18n::t(i18n::Key::HintTensorSplit, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpTensorSplit, lang),
-                                );
-                            });
-                            // 张量拆分快捷参数按钮
-                            ui.indent("tensor_split_shortcuts", |ui| {
-                                ui.horizontal(|ui| {
-                                    let ratios = ["1,1", "1,2", "1,3", "1,4", "1,5", "1,6"];
-                                    let labels = ["1:1", "1:2", "1:3", "1:4", "1:5", "1:6"];
-                                    for (ratio, label) in ratios.iter().zip(labels.iter()) {
-                                        if ui
-                                            .add(winui::FluentButton::new(*label))
-                                            .on_hover_text(*ratio)
-                                            .clicked()
-                                        {
-                                            settings.tensor_split = ratio.to_string();
-                                        }
-                                    }
-                                    // 清空拆分比例按钮（逻辑与「清空特定张量设置」一致）
-                                    let split_empty = settings.tensor_split.is_empty();
-                                    if ui
-                                        .add_enabled(
-                                            !split_empty,
-                                            winui::FluentButton::new(i18n::t(
-                                                i18n::Key::BtnClearTensorSplit,
-                                                lang,
-                                            )),
-                                        )
-                                        .clicked()
+                        ui.add_space(6.0);
+                        ui.indent("split_mode_ind", |ui| {
+                            let sm_opts = [
+                                ("none", i18n::t(Key::SplitModeNone, lang)),
+                                ("layer", i18n::t(Key::SplitModeLayer, lang)),
+                                ("tensor", i18n::t(Key::SplitModeTensor, lang)),
+                            ];
+                            let chips: Vec<(&str, bool)> = sm_opts
+                                .iter()
+                                .map(|&(v, l)| (l, settings.split_mode == v))
+                                .collect();
+                            if let Some(idx) = widgets::figma_chip_group(
+                                ui,
+                                ui.id().with("split_mode_chips"),
+                                &chips,
+                                pal,
+                            ) {
+                                settings.split_mode = sm_opts[idx].0.to_string();
+                            }
+                            ui.label(
+                                egui::RichText::new(i18n::t(Key::HintSplitMode, lang))
+                                    .size(12.0)
+                                    .color(pal.text_muted),
+                            );
+                            ui.add_space(8.0);
+                            plain_text_row(
+                                ui,
+                                "tensor_split",
+                                ext_q,
+                                &["--tensor-split"],
+                                &mut settings.tensor_split,
+                                Key::LabelTensorSplit,
+                                Some(Key::HelpTensorSplit),
+                                Some(Key::HintTensorSplit),
+                                (inner_w - 40.0).max(200.0),
+                                pal,
+                                lang,
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                                for ratio in ["1:1", "1:2", "1:3", "1:4", "1:5", "1:6"] {
+                                    let active = settings.tensor_split == ratio;
+                                    if widgets::figma_auto_pill(
+                                        ui,
+                                        ui.id().with(("ts_ratio", ratio)),
+                                        ratio,
+                                        active,
+                                        true,
+                                        pal,
+                                    )
+                                    .clicked()
                                     {
-                                        settings.tensor_split.clear();
+                                        settings.tensor_split = ratio.to_string();
                                     }
-                                });
+                                }
+                                if widgets::figma_auto_pill(
+                                    ui,
+                                    ui.id().with("ts_clear"),
+                                    i18n::t(Key::BtnClearTensorSplit, lang),
+                                    false,
+                                    !settings.tensor_split.is_empty(),
+                                    pal,
+                                )
+                                .clicked()
+                                {
+                                    settings.tensor_split.clear();
+                                }
                             });
                         });
                     }
                 },
             );
-            // CPU MoE（与 RPC 模式一致的缩进样式）
+            ui.add_space(8.0);
+
+            // --cpu-moe / --n-cpu-moe / --n-cpu-ffn
             searchable(
                 ui,
                 &[
-                    i18n::t(i18n::Key::CheckboxCpuMoe, lang),
-                    i18n::t(i18n::Key::LabelNCpuMoe, lang),
-                    i18n::t(i18n::Key::LabelNCpuFfn, lang),
+                    i18n::t(Key::CheckboxCpuMoe, lang),
+                    i18n::t(Key::LabelNCpuMoe, lang),
+                    i18n::t(Key::LabelNCpuFfn, lang),
                     "--cpu-moe",
                     "--n-cpu-moe",
                     "--n-cpu-ffn",
                 ],
-                accent,
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.cpu_moe, "", accent);
-                        ui.label(i18n::t(i18n::Key::CheckboxCpuMoe, lang));
-                        ui.small(i18n::t(i18n::Key::HintCpuMoe, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpCpuMoe, lang));
-                        // 开关不重复标签：行首已有说明文字
-                    });
-                    // 关闭 cpu_moe 时才显示 n_cpu_moe 输入框
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("cpu_moe"),
+                        &mut settings.cpu_moe,
+                        i18n::t(Key::CheckboxCpuMoe, lang),
+                        Some(i18n::t(Key::HelpCpuMoe, lang)),
+                        pal,
+                    );
+                    ui.label(
+                        egui::RichText::new(i18n::t(Key::HintCpuMoe, lang))
+                            .size(12.0)
+                            .color(pal.text_muted),
+                    );
                     if !settings.cpu_moe {
-                        ui.indent("cpu_moe_options", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelNCpuMoe, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.n_cpu_moe).range(0..=256),
-                                );
-                                ui.small(i18n::t(i18n::Key::HintNCpuMoe, lang));
-                                ui.small(i18n::default_hint("0", lang));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelNCpuFfn, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.n_cpu_ffn).range(0..=256),
-                                );
-                                ui.small(i18n::t(i18n::Key::HintNCpuFfn, lang));
-                                ui.small(i18n::default_hint("0", lang));
-                            });
+                        ui.add_space(6.0);
+                        ui.indent("cpu_moe_ind", |ui| {
+                            plain_drag_num(
+                                ui,
+                                "n_cpu_moe",
+                                ext_q,
+                                &["--n-cpu-moe"],
+                                &mut settings.n_cpu_moe,
+                                Key::LabelNCpuMoe,
+                                None,
+                                Some(Key::HintNCpuMoe),
+                                0..=256,
+                                1.0,
+                                pal,
+                                lang,
+                            );
+                            plain_drag_num(
+                                ui,
+                                "n_cpu_ffn",
+                                ext_q,
+                                &["--n-cpu-ffn"],
+                                &mut settings.n_cpu_ffn,
+                                Key::LabelNCpuFfn,
+                                None,
+                                Some(Key::HintNCpuFfn),
+                                0..=256,
+                                1.0,
+                                pal,
+                                lang,
+                            );
                         });
                     }
                 },
             );
-            // 指定特定张量到缓冲区
+            ui.add_space(8.0);
+
+            // --override-tensor
             searchable(
                 ui,
                 &[
-                    i18n::t(i18n::Key::EnableOverrideTensor, lang),
-                    i18n::t(i18n::Key::LabelOverrideTensor, lang),
+                    i18n::t(Key::EnableOverrideTensor, lang),
+                    i18n::t(Key::LabelOverrideTensor, lang),
                     "--override-tensor",
                 ],
-                accent,
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_override_tensor, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableOverrideTensor, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--override-tensor", lang));
-                    });
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("en_override_tensor"),
+                        &mut settings.enable_override_tensor,
+                        i18n::t(Key::EnableOverrideTensor, lang),
+                        Some(i18n::t(Key::HelpOverrideTensor, lang)),
+                        pal,
+                    );
                     if settings.enable_override_tensor {
-                        ui.indent("override_tensor_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelOverrideTensor, lang));
-                                ui.add(winui::FluentTextEdit::new(&mut settings.override_tensor));
-                                ui.small(i18n::t(i18n::Key::HintOverrideTensor, lang));
-                                helper::help_button_inline(
+                        ui.add_space(6.0);
+                        ui.indent("ov_tensor_ind", |ui| {
+                            plain_text_row(
+                                ui,
+                                "override_tensor",
+                                ext_q,
+                                &["--override-tensor"],
+                                &mut settings.override_tensor,
+                                Key::LabelOverrideTensor,
+                                None,
+                                Some(Key::HintOverrideTensor),
+                                (inner_w - 40.0).max(200.0),
+                                pal,
+                                lang,
+                            );
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
+                                let ffn_set = settings.override_tensor == ".ffn_(gate|up|down).=CPU";
+                                if widgets::figma_auto_pill(
                                     ui,
-                                    i18n::t(i18n::Key::HelpOverrideTensor, lang),
-                                );
-                            });
-                            // FFN / N-gram 卸载到CPU按钮（同行显示）
-                            ui.horizontal(|ui| {
-                                let ffn_set =
-                                    settings.override_tensor == ".ffn_(gate|up|down).=CPU";
-                                if ui
-                                    .add_enabled(
-                                        !ffn_set,
-                                        winui::FluentButton::new(i18n::t(
-                                            i18n::Key::BtnFfnOffloadToCpu,
-                                            lang,
-                                        )),
-                                    )
-                                    .clicked()
+                                    ui.id().with("ov_ffn"),
+                                    i18n::t(Key::BtnFfnOffloadToCpu, lang),
+                                    ffn_set,
+                                    !ffn_set,
+                                    pal,
+                                )
+                                .clicked()
                                 {
-                                    settings.override_tensor =
-                                        ".ffn_(gate|up|down).=CPU".to_string();
+                                    settings.override_tensor = ".ffn_(gate|up|down).=CPU".to_string();
                                 }
                                 let ngram_set = settings
                                     .override_tensor
                                     .contains("per_layer_token_embd.weight=CPU");
-                                if ui
-                                    .add_enabled(
-                                        !ngram_set,
-                                        winui::FluentButton::new(i18n::t(
-                                            i18n::Key::BtnNGramOffloadToCpu,
-                                            lang,
-                                        )),
-                                    )
-                                    .clicked()
+                                if widgets::figma_auto_pill(
+                                    ui,
+                                    ui.id().with("ov_ngram"),
+                                    i18n::t(Key::BtnNGramOffloadToCpu, lang),
+                                    ngram_set,
+                                    !ngram_set,
+                                    pal,
+                                )
+                                .clicked()
                                 {
                                     settings.override_tensor =
                                         "per_layer_token_embd.weight=CPU".to_string();
                                 }
-                                let tensor_empty = settings.override_tensor.is_empty();
-                                if ui
-                                    .add_enabled(
-                                        !tensor_empty,
-                                        winui::FluentButton::new(i18n::t(
-                                            i18n::Key::BtnClearOverrideTensor,
-                                            lang,
-                                        )),
-                                    )
-                                    .clicked()
+                                if widgets::figma_auto_pill(
+                                    ui,
+                                    ui.id().with("ov_clear"),
+                                    i18n::t(Key::BtnClearOverrideTensor, lang),
+                                    false,
+                                    !settings.override_tensor.is_empty(),
+                                    pal,
+                                )
+                                .clicked()
                                 {
                                     settings.override_tensor.clear();
                                 }
@@ -1045,1772 +1707,1060 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                     }
                 },
             );
-            // NUMA 模式
-            searchable(
+            ui.add_space(8.0);
+
+            enable_chips_str(
                 ui,
+                "numa",
+                ext_q,
+                &[i18n::t(Key::EnableNuma, lang), i18n::t(Key::LabelNuma, lang), "--numa"],
+                &mut settings.enable_numa,
+                &mut settings.numa,
+                Key::EnableNuma,
+                Key::LabelNuma,
+                Some(Key::HelpNuma),
+                None,
                 &[
-                    i18n::t(i18n::Key::EnableNuma, lang),
-                    i18n::t(i18n::Key::LabelNuma, lang),
-                    "--numa",
+                    ("", i18n::t(Key::LoadModeAuto, lang)),
+                    ("distribute", i18n::t(Key::NumaDistribute, lang)),
+                    ("isolate", i18n::t(Key::NumaIsolate, lang)),
+                    ("numactl", i18n::t(Key::NumaNumactl, lang)),
                 ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_numa, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableNuma, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--numa", lang));
-                    });
-                    if settings.enable_numa {
-                        ui.indent("numa_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelNuma, lang));
-                                let numa_vals = ["", "distribute", "isolate", "numactl"];
-                                let numa_labels = [
-                                    i18n::t(i18n::Key::LoadModeAuto, lang),
-                                    i18n::t(i18n::Key::NumaDistribute, lang),
-                                    i18n::t(i18n::Key::NumaIsolate, lang),
-                                    i18n::t(i18n::Key::NumaNumactl, lang),
-                                ];
-                                let mut numa_idx = numa_vals
-                                    .iter()
-                                    .position(|v| *v == settings.numa)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &numa_labels, &mut numa_idx, accent);
-                                settings.numa = numa_vals[numa_idx].to_string();
-                                helper::help_button_inline(ui, i18n::t(i18n::Key::HelpNuma, lang));
-                            });
-                        });
-                    }
-                },
+                pal,
+                lang,
             );
-            // CPU 亲和性掩码
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnableCpuMask, lang),
-                    i18n::t(i18n::Key::LabelCpuMask, lang),
+
+            // --cpu-mask / --cpu-range / batch 变体
+            for (salt, en, txt, ek, lk, hk, htk, flag) in [
+                (
+                    "cpu_mask",
+                    &mut settings.enable_cpu_mask,
+                    &mut settings.cpu_mask,
+                    Key::EnableCpuMask,
+                    Key::LabelCpuMask,
+                    Key::HelpCpuMask,
+                    Key::HintCpuMaskEmpty,
                     "--cpu-mask",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_cpu_mask, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableCpuMask, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--cpu-mask", lang));
-                    });
-                    if settings.enable_cpu_mask {
-                        ui.indent("cpu_mask_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelCpuMask, lang));
-                                ui.add(winui::FluentTextEdit::new(&mut settings.cpu_mask));
-                                ui.small(i18n::t(i18n::Key::HintCpuMaskEmpty, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpCpuMask, lang),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-            // CPU 亲和性范围
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnableCpuRange, lang),
-                    i18n::t(i18n::Key::LabelCpuRange, lang),
+                ),
+                (
+                    "cpu_range",
+                    &mut settings.enable_cpu_range,
+                    &mut settings.cpu_range,
+                    Key::EnableCpuRange,
+                    Key::LabelCpuRange,
+                    Key::HelpCpuRange,
+                    Key::HintCpuRangeEmpty,
                     "--cpu-range",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_cpu_range, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableCpuRange, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--cpu-range", lang));
-                    });
-                    if settings.enable_cpu_range {
-                        ui.indent("cpu_range_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelCpuRange, lang));
-                                ui.add(winui::FluentTextEdit::new(&mut settings.cpu_range));
-                                ui.small(i18n::t(i18n::Key::HintCpuRangeEmpty, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpCpuRange, lang),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-            // 批处理 CPU 掩码
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnableCpuMaskBatch, lang),
-                    i18n::t(i18n::Key::LabelCpuMaskBatch, lang),
+                ),
+                (
+                    "cpu_mask_batch",
+                    &mut settings.enable_cpu_mask_batch,
+                    &mut settings.cpu_mask_batch,
+                    Key::EnableCpuMaskBatch,
+                    Key::LabelCpuMaskBatch,
+                    Key::HelpCpuMaskBatch,
+                    Key::HintCpuMaskBatchEmpty,
                     "--cpu-mask-batch",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_cpu_mask_batch, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableCpuMaskBatch, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--cpu-mask-batch", lang));
-                    });
-                    if settings.enable_cpu_mask_batch {
-                        ui.indent("cpu_mask_batch_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelCpuMaskBatch, lang));
-                                ui.add(winui::FluentTextEdit::new(&mut settings.cpu_mask_batch));
-                                ui.small(i18n::t(i18n::Key::HintCpuMaskBatchEmpty, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpCpuMaskBatch, lang),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-            // 批处理 CPU 范围
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnableCpuRangeBatch, lang),
-                    i18n::t(i18n::Key::LabelCpuRangeBatch, lang),
+                ),
+                (
+                    "cpu_range_batch",
+                    &mut settings.enable_cpu_range_batch,
+                    &mut settings.cpu_range_batch,
+                    Key::EnableCpuRangeBatch,
+                    Key::LabelCpuRangeBatch,
+                    Key::HelpCpuRangeBatch,
+                    Key::HintCpuRangeBatchEmpty,
                     "--cpu-range-batch",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_cpu_range_batch, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableCpuRangeBatch, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--cpu-range-batch", lang));
-                    });
-                    if settings.enable_cpu_range_batch {
-                        ui.indent("cpu_range_batch_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelCpuRangeBatch, lang));
-                                ui.add(winui::FluentTextEdit::new(&mut settings.cpu_range_batch));
-                                ui.small(i18n::t(i18n::Key::HintCpuRangeBatchEmpty, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpCpuRangeBatch, lang),
-                                );
-                            });
+                ),
+            ] {
+                searchable(ui, &[i18n::t(ek, lang), i18n::t(lk, lang), flag], ext_q, pal, |ui| {
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with((salt, "en")),
+                        en,
+                        i18n::t(ek, lang),
+                        Some(i18n::t(hk, lang)),
+                        pal,
+                    );
+                    if *en {
+                        ui.add_space(6.0);
+                        ui.indent((salt, "ind"), |ui| {
+                            plain_text_row(
+                                ui,
+                                salt,
+                                ext_q,
+                                &[flag],
+                                txt,
+                                lk,
+                                None,
+                                Some(htk),
+                                (inner_w - 40.0).max(200.0),
+                                pal,
+                                lang,
+                            );
                         });
                     }
-                },
-            );
-            // 主 GPU（多卡时指定）
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnableMainGpu, lang),
-                    i18n::t(i18n::Key::LabelMainGpu, lang),
-                    "--main-gpu",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_main_gpu, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableMainGpu, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--main-gpu", lang));
-                    });
-                    if settings.enable_main_gpu {
-                        ui.indent("main_gpu_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelMainGpu, lang));
-                                ui.add(egui::DragValue::new(&mut settings.main_gpu).range(0..=16));
-                                ui.small(i18n::t(i18n::Key::HintMainGpuFirst, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpMainGpu, lang),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-            // 设备（多卡时指定）
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::LabelServerDevice, lang), "--device"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::LabelServerDevice, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.device));
-                        ui.small(i18n::t(i18n::Key::HintServerDevice, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpServerDevice, lang));
-                    });
-                },
-            );
-            // 查看设备列表按钮
-            let server_available = !settings.server_path.as_os_str().is_empty()
-                && settings
-                    .server_path
-                    .file_name()
-                    .map(|f| f.to_string_lossy().contains("llama-server"))
-                    .unwrap_or(false);
-            let btn = ui.add_enabled(
-                server_available,
-                winui::FluentButton::new(i18n::t(i18n::Key::BtnViewServerDeviceList, lang)),
-            );
-            if btn.clicked() {
-                if settings.show_server_device_list {
-                    settings.show_server_device_list = false;
-                } else {
-                    // 执行 llama-server.exe --list-devices 获取设备列表
-                    settings.server_device_list_output.clear();
-                    let mut cmd = std::process::Command::new(&settings.server_path);
-                    cmd.arg("--list-devices")
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::piped());
-                    #[cfg(target_os = "windows")]
-                    {
-                        use std::os::windows::process::CommandExt;
-                        cmd.creation_flags(0x0800_0000u32);
-                    }
-                    match cmd.output() {
-                        Ok(output) => {
-                            let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                            let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-                            let raw = if !stdout.is_empty() {
-                                stdout
-                            } else if !stderr.is_empty() {
-                                stderr
-                            } else {
-                                String::new()
-                            };
-                            // 只保留设备行：缩进且含 ":" 的行（如 "CUDA0: NVIDIA RTX 3090 (24576 MiB)"）
-                            let devices: Vec<String> = raw
-                                .lines()
-                                .filter(|line| {
-                                    line.starts_with(char::is_whitespace)
-                                        && line.trim().contains(':')
-                                        && !line.contains("Available devices")
-                                })
-                                .map(|line| line.trim().to_string())
-                                .collect();
-                            if devices.is_empty() {
-                                settings.server_device_list_output =
-                                    i18n::t(i18n::Key::HintServerDeviceListEmpty, lang).to_string();
-                            } else {
-                                settings.server_device_list_output = devices.join("\n");
-                            }
-                        }
-                        Err(e) => {
-                            settings.server_device_list_output = format!("执行失败: {}", e);
-                        }
-                    }
-                    settings.show_server_device_list = true;
-                }
+                });
+                ui.add_space(6.0);
             }
-            // 设备列表输出区域
-            if settings.show_server_device_list {
-                ui.label(i18n::t(i18n::Key::LabelDeviceListTitle, lang));
-                if settings.server_device_list_output.is_empty()
-                    || settings.server_device_list_output
-                        == i18n::t(i18n::Key::HintServerDeviceListEmpty, lang)
-                {
-                    ui.label(i18n::t(i18n::Key::HintServerDeviceListEmpty, lang));
-                } else {
-                    // 解析 RPC 节点列表，用于在设备后追加显示
-                    let rpc_nodes: Vec<String> = settings
-                        .rpc_endpoints
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
 
-                    for line in settings.server_device_list_output.lines() {
-                        if !line.is_empty() {
-                            // 根据设备品牌设置圆点颜色
-                            let dot_color = if line.contains("AMD") {
-                                egui::Color32::from_rgb(220, 50, 50) // AMD 红色
-                            } else if line.contains("NVIDIA") {
-                                egui::Color32::from_rgb(50, 180, 50) // NVIDIA 绿色
-                            } else if line.contains("Intel") || line.contains("INTEL") {
-                                egui::Color32::from_rgb(50, 100, 220) // Intel 蓝色
-                            } else {
-                                accent // 其他使用主题色
-                            };
+            enable_drag_num(
+                ui,
+                "main_gpu",
+                ext_q,
+                &[i18n::t(Key::EnableMainGpu, lang), i18n::t(Key::LabelMainGpu, lang), "--main-gpu"],
+                &mut settings.enable_main_gpu,
+                &mut settings.main_gpu,
+                Key::EnableMainGpu,
+                Key::LabelMainGpu,
+                Some(Key::HelpMainGpu),
+                None,
+                Some(Key::HintMainGpuFirst),
+                0..=16,
+                1.0,
+                pal,
+                lang,
+            );
 
-                            // 显示设备行
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("●").color(dot_color).size(10.0));
-                                ui.label(
-                                    egui::RichText::new(line)
-                                        .color(ui.visuals().text_color())
-                                        .size(13.0),
-                                );
-
-                                // 添加至设备按钮（从格式 "CUDA0: ..." 提取设备 ID）
-                                let device_entry =
-                                    line.split(':').next().map(|s| s.trim().to_string());
-
-                                if let Some(ref entry) = device_entry {
-                                    let already_added =
-                                        settings.device.split(',').any(|s| s.trim() == entry);
-                                    let btn = ui.add_enabled(
-                                        !already_added,
-                                        winui::FluentButton::new(i18n::t(
-                                            i18n::Key::BtnAddToDevice,
-                                            lang,
-                                        )),
-                                    );
-                                    if btn.clicked() {
-                                        if settings.device.is_empty() {
-                                            settings.device = entry.clone();
-                                        } else {
-                                            settings.device =
-                                                format!("{},{}", settings.device, entry);
-                                        }
-                                    }
-                                }
-                            });
-                        }
-                    }
-
-                    // 追加 RPC 节点列表（多卡节点展开为两个独立条目，紫色）
-                    if !rpc_nodes.is_empty() {
-                        let rpc_color = egui::Color32::from_rgb(180, 120, 255); // 紫色
-                        let mut rpc_idx = 0usize;
-                        for addr in rpc_nodes.iter() {
-                            let is_multi_gpu = addr.ends_with('+');
-                            let display_addr = addr.trim_end_matches('+');
-                            // 多卡节点展开为两个条目
-                            let count = if is_multi_gpu { 2 } else { 1 };
-                            for offset in 0..count {
-                                let idx = rpc_idx + offset;
-                                ui.horizontal(|ui| {
-                                    ui.label(egui::RichText::new("●").color(rpc_color).size(10.0));
-                                    let rpc_label = format!("RPC{}: {}", idx, display_addr);
-                                    ui.label(
-                                        egui::RichText::new(&rpc_label)
-                                            .color(ui.visuals().text_color())
-                                            .size(13.0),
-                                    );
-                                    // 多卡节点展开后的两个条目都显示 MULTI-GPU 标签
-                                    if is_multi_gpu {
-                                        let tag_color = egui::Color32::from_rgb(255, 165, 0);
-                                        ui.label(
-                                            egui::RichText::new("MULTI-GPU")
-                                                .color(tag_color)
-                                                .size(10.0),
-                                        );
-                                    }
-
-                                    // 添加至设备按钮
-                                    let rpc_entry = format!("RPC{}", idx);
-                                    let already_added =
-                                        settings.device.split(',').any(|s| s.trim() == rpc_entry);
-                                    let btn = ui.add_enabled(
-                                        !already_added,
-                                        winui::FluentButton::new(i18n::t(
-                                            i18n::Key::BtnAddToDevice,
-                                            lang,
-                                        )),
-                                    );
-                                    if btn.clicked() {
-                                        if settings.device.is_empty() {
-                                            settings.device = rpc_entry;
-                                        } else {
-                                            settings.device =
-                                                format!("{},{}", settings.device, rpc_entry);
-                                        }
-                                    }
-                                });
-                            }
-                            rpc_idx += count;
-                        }
-                    }
-                }
-            }
+            // --device + 设备探针
+            plain_text_row(
+                ui,
+                "server_device",
+                ext_q,
+                &[i18n::t(Key::LabelServerDevice, lang), "--device"],
+                &mut settings.device,
+                Key::LabelServerDevice,
+                Some(Key::HelpServerDevice),
+                Some(Key::HintServerDevice),
+                inner_w,
+                pal,
+                lang,
+            );
+            render_device_probe(
+                ui,
+                "server_dev_probe",
+                &settings.server_path,
+                &settings.rpc_endpoints,
+                &mut settings.device,
+                &mut settings.show_server_device_list,
+                &mut settings.server_device_list_output,
+                Key::BtnAddToDevice,
+                pal,
+                lang,
+            );
         },
     );
+    r.min.y
+}
 
-    // ── KV 缓存配置 ──
-    widgets::card(ui, i18n::t(i18n::Key::SectionKvCache, lang), accent, |ui| {
-        // 模型加载模式（--load-mode；auto 不拼接参数）
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableLoadMode, lang),
-                i18n::t(i18n::Key::LabelLoadMode, lang),
-                "--load-mode",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_load_mode, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableLoadMode, lang));
-                    helper::help_button_inline(ui, &i18n::arg_hint("--load-mode", lang));
-                });
-                if settings.enable_load_mode {
-                    ui.indent("load_mode_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::LabelLoadMode, lang));
-                            let lm_vals = ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"];
-                            let lm_labels = [
-                                i18n::t(i18n::Key::LoadModeAuto, lang),
-                                i18n::t(i18n::Key::LoadModeNone, lang),
-                                lm_vals[2],
-                                lm_vals[3],
-                                lm_vals[4],
-                                lm_vals[5],
+fn card_kv_cache(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
+        ui,
+        i18n::t(Key::SectionKvCache, lang),
+        pal,
+        card_w,
+        |ui| {
+            enable_chips_str(
+                ui,
+                "load_mode",
+                ext_q,
+                &[i18n::t(Key::EnableLoadMode, lang), i18n::t(Key::LabelLoadMode, lang), "--load-mode"],
+                &mut settings.enable_load_mode,
+                &mut settings.load_mode,
+                Key::EnableLoadMode,
+                Key::LabelLoadMode,
+                Some(Key::HelpLoadMode),
+                None,
+                &[
+                    ("auto", i18n::t(Key::LoadModeAuto, lang)),
+                    ("none", i18n::t(Key::LoadModeNone, lang)),
+                    ("mmap", "mmap"),
+                    ("mlock", "mlock"),
+                    ("mmap+mlock", "mmap+mlock"),
+                    ("dio", "dio"),
+                ],
+                pal,
+                lang,
+            );
+            enable_bool_sub(
+                ui,
+                "cache_prompt",
+                ext_q,
+                &[i18n::t(Key::EnableCachePrompt, lang), i18n::t(Key::CheckboxCachePrompt, lang), "--cache-prompt"],
+                &mut settings.enable_cache_prompt,
+                &mut settings.cache_prompt,
+                Key::EnableCachePrompt,
+                Key::CheckboxCachePrompt,
+                Some(Key::HelpCachePrompt),
+                None,
+                pal,
+                lang,
+            );
+            enable_drag_num(
+                ui,
+                "cache_reuse",
+                ext_q,
+                &[i18n::t(Key::EnableCacheReuse, lang), i18n::t(Key::LabelCacheReuse, lang), "--cache-reuse"],
+                &mut settings.enable_cache_reuse,
+                &mut settings.cache_reuse,
+                Key::EnableCacheReuse,
+                Key::LabelCacheReuse,
+                Some(Key::HelpCacheReuse),
+                None,
+                Some(Key::HintCacheReuseDisabled),
+                0..=65536,
+                64.0,
+                pal,
+                lang,
+            );
+            enable_bool_sub(
+                ui,
+                "context_shift",
+                ext_q,
+                &[i18n::t(Key::EnableContextShift, lang), i18n::t(Key::CheckboxContextShift, lang), "--context-shift"],
+                &mut settings.enable_context_shift,
+                &mut settings.context_shift,
+                Key::EnableContextShift,
+                Key::CheckboxContextShift,
+                Some(Key::HelpContextShift),
+                None,
+                pal,
+                lang,
+            );
+            enable_drag_num(
+                ui,
+                "cache_ram",
+                ext_q,
+                &[i18n::t(Key::AdvCacheRamEnable, lang), i18n::t(Key::AdvCacheRam, lang), "--cache-ram"],
+                &mut settings.cache_ram_enabled,
+                &mut settings.cache_ram,
+                Key::AdvCacheRamEnable,
+                Key::AdvCacheRam,
+                Some(Key::AdvCacheRamHint),
+                None,
+                Some(Key::AdvCacheRamValueHint),
+                -1..=1048576,
+                512.0,
+                pal,
+                lang,
+            );
+            plain_toggle(
+                ui,
+                "no_host",
+                ext_q,
+                &[i18n::t(Key::AdvNoHost, lang), "--no-host"],
+                &mut settings.no_host,
+                Key::AdvNoHost,
+                Some(Key::AdvNoHostHint),
+                None,
+                pal,
+                lang,
+            );
+            enable_bool_sub(
+                ui,
+                "kv_offload",
+                ext_q,
+                &[i18n::t(Key::EnableKvOffload, lang), i18n::t(Key::CheckboxKvOffload, lang), "--kv-offload"],
+                &mut settings.enable_kv_offload,
+                &mut settings.kv_offload,
+                Key::EnableKvOffload,
+                Key::CheckboxKvOffload,
+                Some(Key::HelpKvOffload),
+                None,
+                pal,
+                lang,
+            );
+
+            if settings.llama_cpp_type_effective().is_kvmem() {
+                searchable(
+                    ui,
+                    &[i18n::t(Key::LabelKvDtype, lang), "--kv-dtype"],
+                    ext_q,
+                    pal,
+                    |ui| {
+                        widgets::figma_field_header(
+                            ui,
+                            i18n::t(Key::LabelKvDtype, lang),
+                            Some(i18n::t(Key::HelpKvDtype, lang)),
+                            pal,
+                        );
+                        ui.add_space(6.0);
+                        let opts: Vec<(&str, bool)> = ["f16", "f32", "q8_0", "q5_0", "q4_0"]
+                            .into_iter()
+                            .map(|t| (t, settings.kv_dtype == t))
+                            .collect();
+                        if let Some(idx) =
+                            widgets::figma_chip_group(ui, ui.id().with("kv_dtype_chips"), &opts, pal)
+                        {
+                            settings.kv_dtype = opts[idx].0.to_string();
+                        }
+                    },
+                );
+                ui.add_space(8.0);
+            } else {
+                searchable(
+                    ui,
+                    &[
+                        i18n::t(Key::CheckboxEnableCacheTypeKv, lang),
+                        i18n::t(Key::LabelCacheTypeK, lang),
+                        i18n::t(Key::LabelCacheTypeV, lang),
+                        "--cache-type-k",
+                        "--cache-type-v",
+                    ],
+                    ext_q,
+                    pal,
+                    |ui| {
+                        widgets::figma_toggle_row(
+                            ui,
+                            ui.id().with("en_cache_type_kv"),
+                            &mut settings.enable_cache_type_kv,
+                            i18n::t(Key::CheckboxEnableCacheTypeKv, lang),
+                            Some(i18n::t(Key::HelpEnableCacheTypeKv, lang)),
+                            pal,
+                        );
+                        if settings.enable_cache_type_kv {
+                            let kv_types = [
+                                "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl",
+                                "q5_0", "q5_1", "turbo2", "turbo3", "turbo4",
                             ];
-                            let mut lm_idx = lm_vals
-                                .iter()
-                                .position(|v| *v == settings.load_mode)
-                                .unwrap_or(0);
-                            widgets::segmented(ui, &lm_labels, &mut lm_idx, accent);
-                            settings.load_mode = lm_vals[lm_idx].to_string();
-                            helper::help_button_inline(ui, i18n::t(i18n::Key::HelpLoadMode, lang));
-                        });
-                    });
-                }
-            },
-        );
-        // 长上下文 / 提示缓存（标签 + ❓提示框 + 行右侧开关）
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableCachePrompt, lang),
-                i18n::t(i18n::Key::CheckboxCachePrompt, lang),
-                "--cache-prompt",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_cache_prompt, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableCachePrompt, lang));
-                    helper::help_button_inline(
-                        ui,
-                        &i18n::arg_hint("--cache-prompt / --no-cache-prompt", lang),
-                    );
-                });
-                if settings.enable_cache_prompt {
-                    ui.indent("cache_prompt_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(ui, &mut settings.cache_prompt, "", accent);
-                            ui.label(i18n::t(i18n::Key::CheckboxCachePrompt, lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpCachePrompt, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableCacheReuse, lang),
-                i18n::t(i18n::Key::LabelCacheReuse, lang),
-                "--cache-reuse",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_cache_reuse, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableCacheReuse, lang));
-                    helper::help_button_inline(ui, &i18n::arg_hint("--cache-reuse", lang));
-                });
-                if settings.enable_cache_reuse {
-                    ui.indent("cache_reuse_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::LabelCacheReuse, lang));
-                            ui.add(
-                                egui::DragValue::new(&mut settings.cache_reuse)
-                                    .range(0..=65536)
-                                    .speed(64),
-                            );
-                            ui.small(i18n::t(i18n::Key::HintCacheReuseDisabled, lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpCacheReuse, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableContextShift, lang),
-                i18n::t(i18n::Key::CheckboxContextShift, lang),
-                "--context-shift",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_context_shift, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableContextShift, lang));
-                    helper::help_button_inline(ui, &i18n::arg_hint("--context-shift", lang));
-                });
-                if settings.enable_context_shift {
-                    ui.indent("context_shift_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(ui, &mut settings.context_shift, "", accent);
-                            ui.label(i18n::t(i18n::Key::CheckboxContextShift, lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpContextShift, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
+                            let labels: Vec<String> = kv_types.iter().map(|t| disp_quant_type(t)).collect();
+                            ui.add_space(6.0);
+                            ui.indent("cache_kv_ind", |ui| {
+                                widgets::figma_field_header(
+                                    ui,
+                                    i18n::t(Key::LabelCacheTypeK, lang),
+                                    Some(i18n::t(Key::HelpCacheTypeK, lang)),
+                                    pal,
+                                );
+                                ui.add_space(4.0);
+                                let k_chips: Vec<(&str, bool)> = kv_types
+                                    .iter()
+                                    .zip(labels.iter())
+                                    .map(|(t, l)| (l.as_str(), settings.cache_type_k == *t))
+                                    .collect();
+                                if let Some(idx) = widgets::figma_chip_group(
+                                    ui,
+                                    ui.id().with("cache_type_k"),
+                                    &k_chips,
+                                    pal,
+                                ) {
+                                    settings.cache_type_k = kv_types[idx].to_string();
+                                }
+                                ui.add_space(8.0);
+                                widgets::figma_field_header(
+                                    ui,
+                                    i18n::t(Key::LabelCacheTypeV, lang),
+                                    Some(i18n::t(Key::HelpCacheTypeV, lang)),
+                                    pal,
+                                );
+                                ui.add_space(4.0);
+                                let v_chips: Vec<(&str, bool)> = kv_types
+                                    .iter()
+                                    .zip(labels.iter())
+                                    .map(|(t, l)| (l.as_str(), settings.cache_type_v == *t))
+                                    .collect();
+                                if let Some(idx) = widgets::figma_chip_group(
+                                    ui,
+                                    ui.id().with("cache_type_v"),
+                                    &v_chips,
+                                    pal,
+                                ) {
+                                    settings.cache_type_v = kv_types[idx].to_string();
+                                }
+                            });
+                        }
+                    },
+                );
+                ui.add_space(8.0);
+            }
 
-        // prompt 缓存上限（--cache-ram）：prompt cache 占用的内存上限
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::AdvCacheRamEnable, lang),
-                i18n::t(i18n::Key::AdvCacheRam, lang),
-                "--cache-ram",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.cache_ram_enabled, "", accent);
-                    ui.label(i18n::t(i18n::Key::AdvCacheRamEnable, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::AdvCacheRamHint, lang));
-                });
-                if settings.cache_ram_enabled {
-                    ui.indent("cache_ram_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::AdvCacheRam, lang));
-                            ui.add(
-                                egui::DragValue::new(&mut settings.cache_ram)
-                                    .range(-1..=1048576)
-                                    .speed(512),
-                            );
-                            ui.label("MiB");
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::AdvCacheRamValueHint, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
-        // 绕过 Host Buffer (--no-host)，与「完整滑动窗口」一致：标签 + ❓提示框 + 开关
-        searchable(
-            ui,
-            &[i18n::t(i18n::Key::AdvNoHost, lang), "--no-host"],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.no_host, "", accent);
-                    ui.label(i18n::t(i18n::Key::AdvNoHost, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::AdvNoHostHint, lang));
-                });
-            },
-        );
-        // KV 缓存开关统一样式（与「手动指定 GPU 层数」一致）：标签 + ❓提示框 + 开关
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableKvOffload, lang),
-                i18n::t(i18n::Key::CheckboxKvOffload, lang),
-                "--kv-offload",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_kv_offload, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableKvOffload, lang));
-                    helper::help_button_inline(
-                        ui,
-                        &i18n::arg_hint("--kv-offload / --no-kv-offload", lang),
-                    );
-                });
-                if settings.enable_kv_offload {
-                    ui.indent("kv_offload_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(ui, &mut settings.kv_offload, "", accent);
-                            ui.label(i18n::t(i18n::Key::CheckboxKvOffload, lang));
-                            helper::help_button_inline(ui, i18n::t(i18n::Key::HelpKvOffload, lang));
-                        });
-                    });
-                }
-            },
-        );
+            enable_bool_sub(
+                ui,
+                "kv_unified",
+                ext_q,
+                &[i18n::t(Key::EnableKvUnified, lang), i18n::t(Key::CheckboxKvUnified, lang), "--kv-unified"],
+                &mut settings.enable_kv_unified,
+                &mut settings.kv_unified,
+                Key::EnableKvUnified,
+                Key::CheckboxKvUnified,
+                Some(Key::HelpKvUnified),
+                None,
+                pal,
+                lang,
+            );
+            plain_toggle(
+                ui,
+                "swa_full",
+                ext_q,
+                &[i18n::t(Key::CheckboxSwaFull, lang), "--swa-full"],
+                &mut settings.swa_full,
+                Key::CheckboxSwaFull,
+                Some(Key::HelpSwaFull),
+                None,
+                pal,
+                lang,
+            );
+            enable_drag_num(
+                ui,
+                "moe_cache_mib",
+                ext_q,
+                &[i18n::t(Key::EnableMoeCacheMib, lang), i18n::t(Key::LabelMoeCacheMib, lang), "--moe-cache-mib"],
+                &mut settings.enable_moe_cache_mib,
+                &mut settings.moe_cache_mib,
+                Key::EnableMoeCacheMib,
+                Key::LabelMoeCacheMib,
+                Some(Key::HelpMoeCacheMib),
+                Some("MiB"),
+                None,
+                0.0..=65536.0,
+                1.0,
+                pal,
+                lang,
+            );
+            enable_drag_num(
+                ui,
+                "moe_cache_cpu_share",
+                ext_q,
+                &[i18n::t(Key::EnableMoeCacheCpuShare, lang), i18n::t(Key::LabelMoeCacheCpuShare, lang), "--moe-cache-cpu-share"],
+                &mut settings.enable_moe_cache_cpu_share,
+                &mut settings.moe_cache_cpu_share,
+                Key::EnableMoeCacheCpuShare,
+                Key::LabelMoeCacheCpuShare,
+                Some(Key::HelpMoeCacheCpuShare),
+                None,
+                None,
+                0.0..=1.0,
+                0.01,
+                pal,
+                lang,
+            );
+            enable_drag_num(
+                ui,
+                "ctx_checkpoints",
+                ext_q,
+                &[i18n::t(Key::EnableCtxCheckpoints, lang), i18n::t(Key::LabelCtxCheckpoints, lang), "--ctx-checkpoints"],
+                &mut settings.enable_ctx_checkpoints,
+                &mut settings.ctx_checkpoints,
+                Key::EnableCtxCheckpoints,
+                Key::LabelCtxCheckpoints,
+                Some(Key::HelpCtxCheckpoints),
+                None,
+                None,
+                1..=256,
+                1.0,
+                pal,
+                lang,
+            );
+            enable_drag_num(
+                ui,
+                "checkpoint_min_step",
+                ext_q,
+                &[i18n::t(Key::EnableCheckpointMinStep, lang), i18n::t(Key::LabelCheckpointMinStep, lang), "--checkpoint-min-step"],
+                &mut settings.enable_checkpoint_min_step,
+                &mut settings.checkpoint_min_step,
+                Key::EnableCheckpointMinStep,
+                Key::LabelCheckpointMinStep,
+                Some(Key::HelpCheckpointMinStep),
+                None,
+                None,
+                0..=8192,
+                64.0,
+                pal,
+                lang,
+            );
+        },
+    );
+    r.min.y
+}
 
-        // KVMem 版把 K/V 两类合并为 --kv-dtype（取值也更窄），故两组控件二选一。
-        // 隐藏控件不清零字段值，切回标准版原样恢复。
-        if settings.llama_cpp_type_effective().is_kvmem() {
+fn card_kvmem(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
+        ui,
+        i18n::t(Key::SectionKvmem, lang),
+        pal,
+        card_w,
+        |ui| {
+            plain_toggle(
+                ui,
+                "kvmem_enabled",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemEnabled, lang), "--kvmem"],
+                &mut settings.kvmem_enabled,
+                Key::LabelKvmemEnabled,
+                Some(Key::HelpKvmemEnabled),
+                None,
+                pal,
+                lang,
+            );
+            plain_toggle(
+                ui,
+                "kvmem_trace",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemTrace, lang), "--kvmem-trace"],
+                &mut settings.kvmem_trace,
+                Key::LabelKvmemTrace,
+                Some(Key::HelpKvmemTrace),
+                None,
+                pal,
+                lang,
+            );
+            if !settings.kvmem_enabled {
+                return;
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.add_space(10.0);
+
+            plain_drag_num(
+                ui,
+                "kvmem_budget",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemBudget, lang), "--kvmem-budget"],
+                &mut settings.kvmem_budget,
+                Key::LabelKvmemBudget,
+                Some(Key::HelpKvmemBudget),
+                None,
+                0..=1048576,
+                256.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "kvmem_block_tokens",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemBlockTokens, lang), "--kvmem-block-tokens"],
+                &mut settings.kvmem_block_tokens,
+                Key::LabelKvmemBlockTokens,
+                Some(Key::HelpKvmemBlockTokens),
+                None,
+                16..=8192,
+                16.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "kvmem_sink_tokens",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemSinkTokens, lang), "--kvmem-sink-tokens"],
+                &mut settings.kvmem_sink_tokens,
+                Key::LabelKvmemSinkTokens,
+                Some(Key::HelpKvmemSinkTokens),
+                None,
+                0..=1048576,
+                128.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "kvmem_gen_reserve",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemGenReserve, lang), "--kvmem-gen-reserve"],
+                &mut settings.kvmem_gen_reserve,
+                Key::LabelKvmemGenReserve,
+                Some(Key::HelpKvmemGenReserve),
+                None,
+                0..=65536,
+                16.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "kvmem_gpu_ratio",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemGpuRatio, lang), "--kvmem-gpu-ratio"],
+                &mut settings.kvmem_gpu_ratio,
+                Key::LabelKvmemGpuRatio,
+                Some(Key::HelpKvmemGpuRatio),
+                None,
+                0.0..=1.0,
+                0.01,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "kvmem_cpu_gb",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemCpuGb, lang), "--kvmem-cpu-gb"],
+                &mut settings.kvmem_cpu_gb,
+                Key::LabelKvmemCpuGb,
+                Some(Key::HelpKvmemCpuGb),
+                None,
+                0.0..=1024.0,
+                1.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "kvmem_recent_tokens",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemRecentTokens, lang), "--kvmem-recent-tokens"],
+                &mut settings.kvmem_recent_tokens,
+                Key::LabelKvmemRecentTokens,
+                Some(Key::HelpKvmemRecentTokens),
+                None,
+                0..=1048576,
+                128.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "kvmem_query_last",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemQueryLast, lang), "--kvmem-query-last"],
+                &mut settings.kvmem_query_last,
+                Key::LabelKvmemQueryLast,
+                Some(Key::HelpKvmemQueryLast),
+                None,
+                0..=4096,
+                8.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "kvmem_query_max_tokens",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemQueryMaxTokens, lang), "--kvmem-query-max-tokens"],
+                &mut settings.kvmem_query_max_tokens,
+                Key::LabelKvmemQueryMaxTokens,
+                Some(Key::HelpKvmemQueryMaxTokens),
+                None,
+                0..=65536,
+                16.0,
+                pal,
+                lang,
+            );
+
+            for (salt, cur, lk, hk, flag, vals) in [
+                (
+                    "kvmem_method",
+                    &mut settings.kvmem_method,
+                    Key::LabelKvmemMethod,
+                    Key::HelpKvmemMethod,
+                    "--kvmem-method",
+                    &["retrieval", "recency"][..],
+                ),
+                (
+                    "kvmem_query_replay",
+                    &mut settings.kvmem_query_replay,
+                    Key::LabelKvmemQueryReplay,
+                    Key::HelpKvmemQueryReplay,
+                    "--kvmem-query-replay",
+                    &["auto", "legacy"][..],
+                ),
+                (
+                    "kvmem_query_policy",
+                    &mut settings.kvmem_query_policy,
+                    Key::LabelKvmemQueryPolicy,
+                    Key::HelpKvmemQueryPolicy,
+                    "--kvmem-query-policy",
+                    &["user", "legacy"][..],
+                ),
+                (
+                    "kvmem_mtp_state",
+                    &mut settings.kvmem_mtp_state,
+                    Key::LabelKvmemMtpState,
+                    Key::HelpKvmemMtpState,
+                    "--kvmem-mtp-state",
+                    &["auto", "replay", "snapshots"][..],
+                ),
+            ] {
+                searchable(ui, &[i18n::t(lk, lang), flag], ext_q, pal, |ui| {
+                    widgets::figma_field_header(
+                        ui,
+                        i18n::t(lk, lang),
+                        Some(i18n::t(hk, lang)),
+                        pal,
+                    );
+                    ui.add_space(4.0);
+                    let chips: Vec<(&str, bool)> = vals.iter().map(|&v| (v, *cur == v)).collect();
+                    if let Some(idx) =
+                        widgets::figma_chip_group(ui, ui.id().with(salt), &chips, pal)
+                    {
+                        *cur = vals[idx].to_string();
+                    }
+                });
+                ui.add_space(8.0);
+            }
+
+            plain_drag_num(
+                ui,
+                "kvmem_nvme_gb",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemNvmeGb, lang), "--kvmem-nvme-gb"],
+                &mut settings.kvmem_nvme_gb,
+                Key::LabelKvmemNvmeGb,
+                Some(Key::HelpKvmemNvmeGb),
+                None,
+                0.0..=4096.0,
+                1.0,
+                pal,
+                lang,
+            );
             searchable(
                 ui,
-                &[i18n::t(i18n::Key::LabelKvDtype, lang), "--kv-dtype"],
-                accent,
+                &[i18n::t(Key::LabelKvmemNvmeDir, lang), "--kvmem-nvme-dir"],
+                ext_q,
+                pal,
                 |ui| {
+                    widgets::figma_field_header(
+                        ui,
+                        i18n::t(Key::LabelKvmemNvmeDir, lang),
+                        Some(i18n::t(Key::HelpKvmemNvmeDir, lang)),
+                        pal,
+                    );
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::LabelKvDtype, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpKvDtype, lang));
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        for kv_dtype in ["f16", "f32", "q8_0", "q5_0", "q4_0"] {
-                            let selected = settings.kv_dtype == kv_dtype;
-                            if ui.selectable_label(selected, kv_dtype).clicked() {
-                                settings.kv_dtype = kv_dtype.to_string();
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        widgets::figma_input_box(
+                            ui,
+                            ui.id().with("kvmem_nvme_dir_in"),
+                            &mut settings.kvmem_nvme_dir,
+                            (inner_w - 110.0).max(160.0),
+                            "",
+                            pal,
+                        );
+                        if widgets::figma_auto_pill(
+                            ui,
+                            ui.id().with("kvmem_nvme_dir_browse"),
+                            i18n::t(Key::BtnBrowse, lang),
+                            false,
+                            true,
+                            pal,
+                        )
+                        .clicked()
+                        {
+                            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                settings.kvmem_nvme_dir = path.to_string_lossy().to_string();
                             }
                         }
                     });
                 },
             );
-        } else {
-            // K/V 缓存类型启用开关（同时控制 --cache-type-k 与 --cache-type-v）
+            ui.add_space(8.0);
+
+            plain_toggle(
+                ui,
+                "kvmem_harvest_v",
+                ext_q,
+                &[i18n::t(Key::LabelKvmemHarvestV, lang), "--kvmem-harvest-v"],
+                &mut settings.kvmem_harvest_v,
+                Key::LabelKvmemHarvestV,
+                Some(Key::HelpKvmemHarvestV),
+                None,
+                pal,
+                lang,
+            );
+
+            ui.add_enabled_ui(settings.kvmem_nvme_gb > 0.0, |ui| {
+                plain_toggle(
+                    ui,
+                    "kvmem_raw_k_nvme",
+                    ext_q,
+                    &[i18n::t(Key::LabelKvmemRawKNvme, lang), "--kvmem-raw-k-nvme"],
+                    &mut settings.kvmem_raw_k_nvme,
+                    Key::LabelKvmemRawKNvme,
+                    Some(Key::HelpKvmemRawKNvme),
+                    None,
+                    pal,
+                    lang,
+                );
+            });
+        },
+    );
+    r.min.y
+}
+
+fn card_spec_decoding(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
+        ui,
+        i18n::t(Key::SectionSpecDecoding, lang),
+        pal,
+        card_w,
+        |ui| {
             searchable(
                 ui,
-                &[
-                    i18n::t(i18n::Key::CheckboxEnableCacheTypeKv, lang),
-                    i18n::t(i18n::Key::LabelCacheTypeK, lang),
-                    i18n::t(i18n::Key::LabelCacheTypeV, lang),
-                    "--cache-type-k",
-                    "--cache-type-v",
-                ],
-                accent,
+                &[i18n::t(Key::SpecTypeLabel, lang), "--spec-type"],
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_cache_type_kv, "", accent);
-                        ui.label(i18n::t(i18n::Key::CheckboxEnableCacheTypeKv, lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::HelpEnableCacheTypeKv, lang),
-                        );
-                    });
-                    if settings.enable_cache_type_kv {
-                        ui.indent("cache_type_kv_opt", |ui| {
-                            // 显示文案首字母大写（F32/Q8_0 等），iq4_nl 按惯例显示 IQ4_NL；命令行值保持小写
-                            let disp = |v: &str| -> String {
-                                if v == "iq4_nl" {
-                                    return "IQ4_NL".to_string();
-                                }
-                                let mut c = v.chars();
-                                match c.next() {
-                                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                                    None => String::new(),
-                                }
+                    widgets::figma_field_header(
+                        ui,
+                        i18n::t(Key::SpecTypeLabel, lang),
+                        Some(i18n::t(Key::HelpSpecType, lang)),
+                        pal,
+                    );
+                    ui.add_space(6.0);
+                    let spec_options = [
+                        ("none", i18n::t(Key::SpecTypeNone, lang)),
+                        ("draft-simple", i18n::t(Key::SpecTypeDraftSimple, lang)),
+                        ("draft-eagle3", i18n::t(Key::SpecTypeDraftEagle3, lang)),
+                        ("draft-mtp", i18n::t(Key::SpecTypeDraftMtp, lang)),
+                        ("draft-dflash", i18n::t(Key::SpecTypeDraftDflash, lang)),
+                        ("draft-dspark", i18n::t(Key::SpecTypeDraftDspark, lang)),
+                        ("draft-dflash2", i18n::t(Key::SpecTypeDraftDflash2, lang)),
+                        ("draft-lilicorr", i18n::t(Key::SpecTypeDraftLilicorr, lang)),
+                        ("ngram-simple", i18n::t(Key::SpecTypeNgramSimple, lang)),
+                        ("ngram-map-k", i18n::t(Key::SpecTypeNgramMapK, lang)),
+                        ("ngram-map-k4v", i18n::t(Key::SpecTypeNgramMapK4V, lang)),
+                        ("ngram-mod", i18n::t(Key::SpecTypeNgramMod, lang)),
+                        ("ngram-cache", i18n::t(Key::SpecTypeNgramCache, lang)),
+                    ];
+                    let chips: Vec<(&str, bool)> = spec_options
+                        .iter()
+                        .map(|&(val, lbl)| {
+                            let sel = if val == "none" {
+                                settings.spec_type == "none"
+                            } else {
+                                settings.spec_type.split(',').any(|s| s == val)
                             };
-                            // K 缓存类型：标签 + ❓提示框同一行
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelCacheTypeK, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpCacheTypeK, lang),
-                                );
-                            });
-                            let k_types = [
-                                "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl",
-                                "q5_0", "q5_1", "turbo2", "turbo3", "turbo4",
-                            ];
-
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-
-                                for k_type in &k_types {
-                                    let selected = settings.cache_type_k == *k_type;
-                                    if ui.selectable_label(selected, disp(k_type)).clicked() {
-                                        settings.cache_type_k = k_type.to_string();
-                                    }
-                                }
-                            });
-
-                            // V 缓存类型：标签 + ❓提示框同一行
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelCacheTypeV, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpCacheTypeV, lang),
-                                );
-                            });
-                            let v_types = [
-                                "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl",
-                                "q5_0", "q5_1", "turbo2", "turbo3", "turbo4",
-                            ];
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-
-                                for v_type in &v_types {
-                                    let selected = settings.cache_type_v == *v_type;
-                                    if ui.selectable_label(selected, disp(v_type)).clicked() {
-                                        settings.cache_type_v = v_type.to_string();
-                                    }
-                                }
-                            });
-                        });
+                            (lbl, sel)
+                        })
+                        .collect();
+                    if let Some(idx) =
+                        widgets::figma_chip_group(ui, ui.id().with("spec_type_chips"), &chips, pal)
+                    {
+                        let value = spec_options[idx].0;
+                        let mut parts: Vec<String> = settings
+                            .spec_type
+                            .split(',')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty() && s != "none")
+                            .collect();
+                        if value == "none" {
+                            parts.clear();
+                        } else if parts.iter().any(|s| s == value) {
+                            parts.retain(|s| s != value);
+                        } else if value.starts_with("draft-") {
+                            parts.retain(|s| !s.starts_with("draft-"));
+                            parts.push(value.to_string());
+                        } else {
+                            parts.push(value.to_string());
+                        }
+                        settings.spec_type = if parts.is_empty() {
+                            "none".to_string()
+                        } else {
+                            parts.join(",")
+                        };
                     }
                 },
             );
-        }
+            ui.add_space(10.0);
 
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableKvUnified, lang),
-                i18n::t(i18n::Key::CheckboxKvUnified, lang),
-                "--kv-unified",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_kv_unified, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableKvUnified, lang));
-                    helper::help_button_inline(
-                        ui,
-                        &i18n::arg_hint("--kv-unified / --no-kv-unified", lang),
-                    );
-                });
-                if settings.enable_kv_unified {
-                    ui.indent("kv_unified_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(ui, &mut settings.kv_unified, "", accent);
-                            ui.label(i18n::t(i18n::Key::CheckboxKvUnified, lang));
-                            helper::help_button_inline(ui, i18n::t(i18n::Key::HelpKvUnified, lang));
-                        });
-                    });
-                }
-            },
-        );
-
-        // 完整滑动窗口 (--swa-full)，与「绕过 Host Buffer」一致：标签 + ❓提示框 + 开关
-        searchable(
-            ui,
-            &[i18n::t(i18n::Key::CheckboxSwaFull, lang), "--swa-full"],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.swa_full, "", accent);
-                    ui.label(i18n::t(i18n::Key::CheckboxSwaFull, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpSwaFull, lang));
-                });
-            },
-        );
-        // MoE 专家缓存（--moe-cache-mib / --moe-cache-cpu-share）
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableMoeCacheMib, lang),
-                i18n::t(i18n::Key::LabelMoeCacheMib, lang),
-                "--moe-cache-mib",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_moe_cache_mib, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableMoeCacheMib, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMoeCacheMib, lang));
-                });
-                if settings.enable_moe_cache_mib {
-                    ui.indent("moe_cache_mib_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::LabelMoeCacheMib, lang));
-                            ui.add(
-                                egui::DragValue::new(&mut settings.moe_cache_mib)
-                                    .range(0.0..=65536.0)
-                                    .speed(1),
-                            );
-                            ui.small(i18n::default_hint("0", lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpMoeCacheMib, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableMoeCacheCpuShare, lang),
-                i18n::t(i18n::Key::LabelMoeCacheCpuShare, lang),
-                "--moe-cache-cpu-share",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_moe_cache_cpu_share, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableMoeCacheCpuShare, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMoeCacheCpuShare, lang));
-                });
-                if settings.enable_moe_cache_cpu_share {
-                    ui.indent("moe_cache_cpu_share_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::LabelMoeCacheCpuShare, lang));
-                            ui.add(
-                                egui::DragValue::new(&mut settings.moe_cache_cpu_share)
-                                    .range(0.0..=1.0)
-                                    .speed(0.01),
-                            );
-                            ui.small(i18n::default_hint("0.0", lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpMoeCacheCpuShare, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
-        // 上下文检查点
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableCtxCheckpoints, lang),
-                i18n::t(i18n::Key::LabelCtxCheckpoints, lang),
-                "--ctx-checkpoints",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_ctx_checkpoints, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableCtxCheckpoints, lang));
-                    helper::help_button_inline(ui, &i18n::arg_hint("--ctx-checkpoints", lang));
-                });
-                if settings.enable_ctx_checkpoints {
-                    ui.indent("ctx_checkpoints_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::LabelCtxCheckpoints, lang));
-                            ui.add(
-                                egui::DragValue::new(&mut settings.ctx_checkpoints)
-                                    .range(1..=256)
-                                    .speed(1),
-                            );
-                            ui.small(i18n::default_hint("32", lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpCtxCheckpoints, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
-        // 最小检查点步长
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableCheckpointMinStep, lang),
-                i18n::t(i18n::Key::LabelCheckpointMinStep, lang),
-                "--checkpoint-min-step",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_checkpoint_min_step, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableCheckpointMinStep, lang));
-                    helper::help_button_inline(ui, &i18n::arg_hint("--checkpoint-min-step", lang));
-                });
-                if settings.enable_checkpoint_min_step {
-                    ui.indent("checkpoint_min_step_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::LabelCheckpointMinStep, lang));
-                            ui.add(
-                                egui::DragValue::new(&mut settings.checkpoint_min_step)
-                                    .range(0..=8192)
-                                    .speed(64),
-                            );
-                            ui.small(i18n::default_hint("8192", lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpCheckpointMinStep, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
-    });
-
-    // ── KVMem 分层缓存（仅 llama-kvmem-server）──
-    if settings.llama_cpp_type_effective().is_kvmem() {
-        widgets::card(ui, i18n::t(i18n::Key::SectionKvmem, lang), accent, |ui| {
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::LabelKvmemEnabled, lang), "--kvmem"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.kvmem_enabled, "", accent);
-                        ui.label(i18n::t(i18n::Key::LabelKvmemEnabled, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpKvmemEnabled, lang));
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::LabelKvmemTrace, lang), "--kvmem-trace"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.kvmem_trace, "", accent);
-                        ui.label(i18n::t(i18n::Key::LabelKvmemTrace, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpKvmemTrace, lang));
-                    });
-                },
-            );
-
-            if settings.kvmem_enabled {
-                ui.indent("kvmem_block_opt", |ui| {
-                    searchable(
-                        ui,
-                        &[i18n::t(i18n::Key::LabelKvmemBudget, lang), "--kvmem-budget"],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemBudget, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_budget)
-                                        .range(0..=1048576)
-                                        .speed(256),
-                                );
-                                ui.small(i18n::default_hint("0", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemBudget, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemBlockTokens, lang),
-                            "--kvmem-block-tokens",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemBlockTokens, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_block_tokens)
-                                        .range(16..=8192)
-                                        .speed(16),
-                                );
-                                ui.small(i18n::default_hint("128", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemBlockTokens, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemSinkTokens, lang),
-                            "--kvmem-sink-tokens",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemSinkTokens, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_sink_tokens)
-                                        .range(0..=1048576)
-                                        .speed(128),
-                                );
-                                ui.small(i18n::default_hint("0", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemSinkTokens, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemGenReserve, lang),
-                            "--kvmem-gen-reserve",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemGenReserve, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_gen_reserve)
-                                        .range(0..=65536)
-                                        .speed(16),
-                                );
-                                ui.small(i18n::default_hint("256", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemGenReserve, lang),
-                                );
-                            });
-                        },
-                    );
-                });
-
-                ui.indent("kvmem_tier_opt", |ui| {
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemGpuRatio, lang),
-                            "--kvmem-gpu-ratio",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemGpuRatio, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_gpu_ratio)
-                                        .range(0.0..=1.0)
-                                        .speed(0.01),
-                                );
-                                ui.small(i18n::default_hint("0.50", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemGpuRatio, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[i18n::t(i18n::Key::LabelKvmemCpuGb, lang), "--kvmem-cpu-gb"],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemCpuGb, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_cpu_gb)
-                                        .range(0.0..=1024.0)
-                                        .speed(1.0),
-                                );
-                                ui.label("GiB");
-                                ui.small(i18n::default_hint("0", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemCpuGb, lang),
-                                );
-                            });
-                        },
-                    );
-                });
-
-                ui.indent("kvmem_retrieval_opt", |ui| {
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemRecentTokens, lang),
-                            "--kvmem-recent-tokens",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemRecentTokens, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_recent_tokens)
-                                        .range(0..=1048576)
-                                        .speed(128),
-                                );
-                                ui.small(i18n::default_hint("0", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemRecentTokens, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemQueryLast, lang),
-                            "--kvmem-query-last",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemQueryLast, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_query_last)
-                                        .range(0..=4096)
-                                        .speed(8),
-                                );
-                                ui.small(i18n::default_hint("64", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemQueryLast, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemQueryMaxTokens, lang),
-                            "--kvmem-query-max-tokens",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemQueryMaxTokens, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_query_max_tokens)
-                                        .range(0..=65536)
-                                        .speed(16),
-                                );
-                                ui.small(i18n::default_hint("512", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemQueryMaxTokens, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[i18n::t(i18n::Key::LabelKvmemMethod, lang), "--kvmem-method"],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemMethod, lang));
-                                let vals = ["retrieval", "recency"];
-                                let mut idx = vals
-                                    .iter()
-                                    .position(|v| *v == settings.kvmem_method)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &vals, &mut idx, accent);
-                                settings.kvmem_method = vals[idx].to_string();
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemMethod, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemQueryReplay, lang),
-                            "--kvmem-query-replay",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemQueryReplay, lang));
-                                let vals = ["auto", "legacy"];
-                                let mut idx = vals
-                                    .iter()
-                                    .position(|v| *v == settings.kvmem_query_replay)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &vals, &mut idx, accent);
-                                settings.kvmem_query_replay = vals[idx].to_string();
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemQueryReplay, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemQueryPolicy, lang),
-                            "--kvmem-query-policy",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemQueryPolicy, lang));
-                                let vals = ["user", "legacy"];
-                                let mut idx = vals
-                                    .iter()
-                                    .position(|v| *v == settings.kvmem_query_policy)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &vals, &mut idx, accent);
-                                settings.kvmem_query_policy = vals[idx].to_string();
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemQueryPolicy, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemMtpState, lang),
-                            "--kvmem-mtp-state",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemMtpState, lang));
-                                let vals = ["auto", "replay", "snapshots"];
-                                let mut idx = vals
-                                    .iter()
-                                    .position(|v| *v == settings.kvmem_mtp_state)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &vals, &mut idx, accent);
-                                settings.kvmem_mtp_state = vals[idx].to_string();
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemMtpState, lang),
-                                );
-                            });
-                        },
-                    );
-                });
-
-                ui.indent("kvmem_nvme_opt", |ui| {
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemNvmeGb, lang),
-                            "--kvmem-nvme-gb",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemNvmeGb, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.kvmem_nvme_gb)
-                                        .range(0.0..=4096.0)
-                                        .speed(1.0),
-                                );
-                                ui.label("GiB");
-                                ui.small(i18n::default_hint("0", lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemNvmeGb, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemNvmeDir, lang),
-                            "--kvmem-nvme-dir",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelKvmemNvmeDir, lang));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut settings.kvmem_nvme_dir)
-                                        .desired_width(200.0),
-                                );
-                                if ui
-                                    .add(winui::FluentButton::new(i18n::t(
-                                        i18n::Key::BtnBrowse,
-                                        lang,
-                                    )))
-                                    .clicked()
-                                {
-                                    if let Some(path) = rfd::FileDialog::new()
-                                        .set_title("Select NVMe spill directory")
-                                        .pick_folder()
-                                    {
-                                        settings.kvmem_nvme_dir =
-                                            path.to_string_lossy().to_string();
-                                    }
-                                }
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemNvmeDir, lang),
-                                );
-                            });
-                        },
-                    );
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemHarvestV, lang),
-                            "--kvmem-harvest-v",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                widgets::toggle(ui, &mut settings.kvmem_harvest_v, "", accent);
-                                ui.label(i18n::t(i18n::Key::LabelKvmemHarvestV, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemHarvestV, lang),
-                                );
-                            });
-                        },
-                    );
-                    // 服务端要求 raw-K 落盘必须先有 NVMe 容量，容量为 0 时禁用
-                    searchable(
-                        ui,
-                        &[
-                            i18n::t(i18n::Key::LabelKvmemRawKNvme, lang),
-                            "--kvmem-raw-k-nvme",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                ui.add_enabled(
-                                    settings.kvmem_nvme_gb > 0.0,
-                                    winui::FluentCheckBox::new(
-                                        &mut settings.kvmem_raw_k_nvme,
-                                        i18n::t(i18n::Key::LabelKvmemRawKNvme, lang),
-                                    ),
-                                );
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpKvmemRawKNvme, lang),
-                                );
-                            });
-                        },
-                    );
-                });
-            }
-        });
-    }
-
-    // ── 推测解码 ──
-    widgets::card(
-        ui,
-        i18n::t(i18n::Key::SectionSpecDecoding, lang),
-        accent,
-        |ui| {
-            // 算法类型：标签 + ❓提示框同一行
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::SpecTypeLabel, lang), "--spec-type"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::SpecTypeLabel, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpSpecType, lang));
-                    });
-
-                    let spec_options = [
-                        ("none", i18n::t(i18n::Key::SpecTypeNone, lang)),
-                        (
-                            "draft-simple",
-                            i18n::t(i18n::Key::SpecTypeDraftSimple, lang),
-                        ),
-                        (
-                            "draft-eagle3",
-                            i18n::t(i18n::Key::SpecTypeDraftEagle3, lang),
-                        ),
-                        ("draft-mtp", i18n::t(i18n::Key::SpecTypeDraftMtp, lang)),
-                        (
-                            "draft-dflash",
-                            i18n::t(i18n::Key::SpecTypeDraftDflash, lang),
-                        ),
-                        (
-                            "draft-dspark",
-                            i18n::t(i18n::Key::SpecTypeDraftDspark, lang),
-                        ),
-                        (
-                            "draft-dflash2",
-                            i18n::t(i18n::Key::SpecTypeDraftDflash2, lang),
-                        ),
-                        (
-                            "draft-lilicorr",
-                            i18n::t(i18n::Key::SpecTypeDraftLilicorr, lang),
-                        ),
-                        (
-                            "ngram-simple",
-                            i18n::t(i18n::Key::SpecTypeNgramSimple, lang),
-                        ),
-                        ("ngram-map-k", i18n::t(i18n::Key::SpecTypeNgramMapK, lang)),
-                        (
-                            "ngram-map-k4v",
-                            i18n::t(i18n::Key::SpecTypeNgramMapK4V, lang),
-                        ),
-                        ("ngram-mod", i18n::t(i18n::Key::SpecTypeNgramMod, lang)),
-                        ("ngram-cache", i18n::t(i18n::Key::SpecTypeNgramCache, lang)),
-                    ];
-
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-
-                        for (value, label) in &spec_options {
-                            // 多选：spec_type 为逗号分隔列表，例如 "draft-mtp,ngram-map-k4v"
-                            // 选择规则：
-                            // - draft-* 基于草稿模型，最多选一个（点新的自动替换旧的）
-                            // - ngram-* 无草稿策略，不限数量
-                            // - "none" 排他：点击清空全部，仅在无任何选择时显示选中
-                            let selected = if *value == "none" {
-                                settings.spec_type == "none"
-                            } else {
-                                settings.spec_type.split(',').any(|s| s == *value)
-                            };
-                            if ui.selectable_label(selected, *label).clicked() {
-                                let mut parts: Vec<String> = settings
-                                    .spec_type
-                                    .split(',')
-                                    .map(|s| s.trim().to_string())
-                                    .filter(|s| !s.is_empty() && s != "none")
-                                    .collect();
-                                if *value == "none" {
-                                    parts.clear();
-                                } else if parts.iter().any(|s| s == value) {
-                                    parts.retain(|s| s != value);
-                                } else if value.starts_with("draft-") {
-                                    // draft 类互斥：移除已有 draft-* 选择后追加新的
-                                    parts.retain(|s| !s.starts_with("draft-"));
-                                    parts.push(value.to_string());
-                                } else {
-                                    parts.push(value.to_string());
-                                }
-                                settings.spec_type = if parts.is_empty() {
-                                    "none".to_string()
-                                } else {
-                                    parts.join(",")
-                                };
-                            }
-                        }
-                    });
-                },
-            );
-            // draft-* 算法参数（draft-simple / draft-eagle3 / draft-mtp / draft-dflash / draft-dspark）
             let is_draft = settings
                 .spec_type
                 .split(',')
                 .any(|s| s.starts_with("draft-"));
             if is_draft {
-                // 最大推测数量 --spec-draft-n-max（DragValue + 启用开关）
-                searchable(
+                enable_drag_num(
                     ui,
-                    &[
-                        i18n::t(i18n::Key::EnableSpecDraftNMax, lang),
-                        i18n::t(i18n::Key::SpecDraftNMaxLabel, lang),
-                        "--spec-draft-n-max",
-                    ],
-                    accent,
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(ui, &mut settings.enable_spec_draft_n_max, "", accent);
-                            ui.label(i18n::t(i18n::Key::EnableSpecDraftNMax, lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecDraftNMax, lang),
-                            );
-                        });
-                        if settings.enable_spec_draft_n_max {
-                            ui.indent("spec_draft_n_max_opt", |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(i18n::t(i18n::Key::SpecDraftNMaxLabel, lang));
-                                    ui.add(
-                                        egui::DragValue::new(&mut settings.spec_draft_n_max)
-                                            .range(0..=64),
-                                    );
-                                });
-                            });
-                        }
-                    },
+                    "spec_draft_n_max",
+                    ext_q,
+                    &[i18n::t(Key::EnableSpecDraftNMax, lang), "--spec-draft-n-max"],
+                    &mut settings.enable_spec_draft_n_max,
+                    &mut settings.spec_draft_n_max,
+                    Key::EnableSpecDraftNMax,
+                    Key::SpecDraftNMaxLabel,
+                    Some(Key::HelpSpecDraftNMax),
+                    None,
+                    None,
+                    0..=64,
+                    1.0,
+                    pal,
+                    lang,
                 );
-                // 最小推测数量 --spec-draft-n-min（DragValue + 启用开关）
-                searchable(
+                enable_drag_num(
                     ui,
-                    &[
-                        i18n::t(i18n::Key::EnableSpecDraftNMin, lang),
-                        i18n::t(i18n::Key::SpecDraftNMinLabel, lang),
-                        "--spec-draft-n-min",
-                    ],
-                    accent,
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(ui, &mut settings.enable_spec_draft_n_min, "", accent);
-                            ui.label(i18n::t(i18n::Key::EnableSpecDraftNMin, lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecDraftNMin, lang),
-                            );
-                        });
-                        if settings.enable_spec_draft_n_min {
-                            ui.indent("spec_draft_n_min_opt", |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(i18n::t(i18n::Key::SpecDraftNMinLabel, lang));
-                                    ui.add(
-                                        egui::DragValue::new(&mut settings.spec_draft_n_min)
-                                            .range(0..=32),
-                                    );
-                                });
-                            });
-                        }
-                    },
+                    "spec_draft_n_min",
+                    ext_q,
+                    &[i18n::t(Key::EnableSpecDraftNMin, lang), "--spec-draft-n-min"],
+                    &mut settings.enable_spec_draft_n_min,
+                    &mut settings.spec_draft_n_min,
+                    Key::EnableSpecDraftNMin,
+                    Key::SpecDraftNMinLabel,
+                    Some(Key::HelpSpecDraftNMin),
+                    None,
+                    None,
+                    0..=32,
+                    1.0,
+                    pal,
+                    lang,
                 );
-                // 信任度 --spec-draft-p-min（Slider + 启用开关）
-                searchable(
+                enable_slider_row(
                     ui,
-                    &[
-                        i18n::t(i18n::Key::EnableSpecDraftPMin, lang),
-                        i18n::t(i18n::Key::SpecDraftPMinLabel, lang),
-                        "--spec-draft-p-min",
-                    ],
-                    accent,
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(ui, &mut settings.enable_spec_draft_p_min, "", accent);
-                            ui.label(i18n::t(i18n::Key::EnableSpecDraftPMin, lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecDraftPMin, lang),
-                            );
-                        });
-                        if settings.enable_spec_draft_p_min {
-                            ui.indent("spec_draft_p_min_opt", |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(i18n::t(i18n::Key::SpecDraftPMinLabel, lang));
-                                    ui.add(
-                                        winui::FluentSlider::new(
-                                            &mut settings.spec_draft_p_min,
-                                            0.0..=1.0,
-                                        )
-                                        .step_by(0.01)
-                                        .show_value(true),
-                                    );
-                                });
-                            });
-                        }
-                    },
+                    "spec_draft_p_min",
+                    ext_q,
+                    &[i18n::t(Key::EnableSpecDraftPMin, lang), "--spec-draft-p-min"],
+                    &mut settings.enable_spec_draft_p_min,
+                    &mut settings.spec_draft_p_min,
+                    Key::EnableSpecDraftPMin,
+                    Key::SpecDraftPMinLabel,
+                    Some(Key::HelpSpecDraftPMin),
+                    0.0..=1.0,
+                    0.01,
+                    pal,
+                    lang,
                 );
-                // 分裂概率 --spec-draft-p-split（Slider + 启用开关）
-                searchable(
+                enable_slider_row(
                     ui,
-                    &[
-                        i18n::t(i18n::Key::EnableSpecDraftPSplit, lang),
-                        i18n::t(i18n::Key::SpecDraftPSplitLabel, lang),
-                        "--spec-draft-p-split",
-                    ],
-                    accent,
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(
-                                ui,
-                                &mut settings.enable_spec_draft_p_split,
-                                "",
-                                accent,
-                            );
-                            ui.label(i18n::t(i18n::Key::EnableSpecDraftPSplit, lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecDraftPSplit, lang),
-                            );
-                        });
-                        if settings.enable_spec_draft_p_split {
-                            ui.indent("spec_draft_p_split_opt", |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(i18n::t(i18n::Key::SpecDraftPSplitLabel, lang));
-                                    ui.add(
-                                        winui::FluentSlider::new(
-                                            &mut settings.spec_draft_p_split,
-                                            0.0..=1.0,
-                                        )
-                                        .step_by(0.01)
-                                        .show_value(true),
-                                    );
-                                });
-                            });
-                        }
-                    },
+                    "spec_draft_p_split",
+                    ext_q,
+                    &[i18n::t(Key::EnableSpecDraftPSplit, lang), "--spec-draft-p-split"],
+                    &mut settings.enable_spec_draft_p_split,
+                    &mut settings.spec_draft_p_split,
+                    Key::EnableSpecDraftPSplit,
+                    Key::SpecDraftPSplitLabel,
+                    Some(Key::HelpSpecDraftPSplit),
+                    0.0..=1.0,
+                    0.01,
+                    pal,
+                    lang,
                 );
-                searchable(
+                enable_drag_num(
                     ui,
-                    &[
-                        i18n::t(i18n::Key::EnableSpecDraftNUbatch, lang),
-                        i18n::t(i18n::Key::SpecDraftNUbatchLabel, lang),
-                        "--spec-draft-n-ubatch",
-                    ],
-                    accent,
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(
-                                ui,
-                                &mut settings.enable_spec_draft_n_ubatch,
-                                "",
-                                accent,
-                            );
-                            ui.label(i18n::t(i18n::Key::EnableSpecDraftNUbatch, lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecDraftNUbatch, lang),
-                            );
-                        });
-                        if settings.enable_spec_draft_n_ubatch {
-                            ui.indent("spec_draft_n_ubatch_opt", |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(i18n::t(i18n::Key::SpecDraftNUbatchLabel, lang));
-                                    ui.add(
-                                        egui::DragValue::new(&mut settings.spec_draft_n_ubatch)
-                                            .range(0..=64)
-                                            .speed(1),
-                                    );
-                                    ui.small(i18n::default_hint("0", lang));
-                                });
-                            });
-                        }
-                    },
+                    "spec_draft_n_ubatch",
+                    ext_q,
+                    &[i18n::t(Key::EnableSpecDraftNUbatch, lang), "--spec-draft-n-ubatch"],
+                    &mut settings.enable_spec_draft_n_ubatch,
+                    &mut settings.spec_draft_n_ubatch,
+                    Key::EnableSpecDraftNUbatch,
+                    Key::SpecDraftNUbatchLabel,
+                    Some(Key::HelpSpecDraftNUbatch),
+                    None,
+                    None,
+                    0..=64,
+                    1.0,
+                    pal,
+                    lang,
                 );
-                searchable(
+                enable_chips_str(
                     ui,
-                    &[
-                        i18n::t(i18n::Key::EnableSpecDraftSampling, lang),
-                        i18n::t(i18n::Key::SpecDraftSamplingLabel, lang),
-                        "--spec-draft-sampling",
-                    ],
-                    accent,
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            widgets::toggle(
-                                ui,
-                                &mut settings.enable_spec_draft_sampling,
-                                "",
-                                accent,
-                            );
-                            ui.label(i18n::t(i18n::Key::EnableSpecDraftSampling, lang));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecDraftSampling, lang),
-                            );
-                        });
-                        if settings.enable_spec_draft_sampling {
-                            ui.indent("spec_draft_sampling_opt", |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(i18n::t(i18n::Key::SpecDraftSamplingLabel, lang));
-                                    for value in ["greedy", "probabilistic"] {
-                                        let selected = settings.spec_draft_sampling == value;
-                                        if ui.selectable_label(selected, value).clicked() {
-                                            settings.spec_draft_sampling = value.to_string();
-                                        }
-                                    }
-                                });
-                            });
-                        }
-                    },
+                    "spec_draft_sampling",
+                    ext_q,
+                    &[i18n::t(Key::EnableSpecDraftSampling, lang), "--spec-draft-sampling"],
+                    &mut settings.enable_spec_draft_sampling,
+                    &mut settings.spec_draft_sampling,
+                    Key::EnableSpecDraftSampling,
+                    Key::SpecDraftSamplingLabel,
+                    Some(Key::HelpSpecDraftSampling),
+                    None,
+                    &[("greedy", "greedy"), ("probabilistic", "probabilistic")],
+                    pal,
+                    lang,
                 );
-                // 与 KV 卡片同理：KVMem 合并为 --spec-kv-dtype
+
                 if settings.llama_cpp_type_effective().is_kvmem() {
                     searchable(
                         ui,
-                        &[
-                            i18n::t(i18n::Key::LabelSpecKvDtype, lang),
-                            "--spec-kv-dtype",
-                        ],
-                        accent,
+                        &[i18n::t(Key::LabelSpecKvDtype, lang), "--spec-kv-dtype"],
+                        ext_q,
+                        pal,
                         |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelSpecKvDtype, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpSpecKvDtype, lang),
-                                );
-                            });
-                            ui.horizontal_wrapped(|ui| {
-                                ui.spacing_mut().item_spacing.x = 6.0;
-                                for kv_dtype in ["f16", "f32", "q8_0", "q5_0", "q4_0"] {
-                                    let selected = settings.spec_kv_dtype == kv_dtype;
-                                    if ui.selectable_label(selected, kv_dtype).clicked() {
-                                        settings.spec_kv_dtype = kv_dtype.to_string();
-                                    }
-                                }
-                            });
+                            widgets::figma_field_header(
+                                ui,
+                                i18n::t(Key::LabelSpecKvDtype, lang),
+                                Some(i18n::t(Key::HelpSpecKvDtype, lang)),
+                                pal,
+                            );
+                            ui.add_space(4.0);
+                            let opts: Vec<(&str, bool)> = ["f16", "f32", "q8_0", "q5_0", "q4_0"]
+                                .into_iter()
+                                .map(|t| (t, settings.spec_kv_dtype == t))
+                                .collect();
+                            if let Some(idx) = widgets::figma_chip_group(
+                                ui,
+                                ui.id().with("spec_kv_dtype"),
+                                &opts,
+                                pal,
+                            ) {
+                                settings.spec_kv_dtype = opts[idx].0.to_string();
+                            }
                         },
                     );
+                    ui.add_space(8.0);
                 } else {
-                    // 推测解码 KV 类型 K + 启用开关
-                    searchable(
+                    let draft_kv_types = [
+                        ("f32", "f32"),
+                        ("f16", "f16"),
+                        ("bf16", "bf16"),
+                        ("f8_e4m3", "f8_e4m3"),
+                        ("q8_0", "q8_0"),
+                        ("q4_0", "q4_0"),
+                        ("q4_1", "q4_1"),
+                        ("iq4_nl", "iq4_nl"),
+                        ("q5_0", "q5_0"),
+                        ("q5_1", "q5_1"),
+                    ];
+                    enable_chips_str(
                         ui,
-                        &[
-                            i18n::t(i18n::Key::LabelSpecDraftTypeK, lang),
-                            "--spec-draft-type-k",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                widgets::toggle(
-                                    ui,
-                                    &mut settings.enable_spec_draft_type_k,
-                                    "",
-                                    accent,
-                                );
-                                ui.label(i18n::t(i18n::Key::LabelSpecDraftTypeK, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpSpecDraftTypeK, lang),
-                                );
-                            });
-                            if settings.enable_spec_draft_type_k {
-                                ui.indent("spec_draft_type_k_opt", |ui| {
-                                    let spec_k_types = [
-                                        "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1",
-                                        "iq4_nl", "q5_0", "q5_1",
-                                    ];
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        for k_type in &spec_k_types {
-                                            let selected = settings.spec_draft_type_k == *k_type;
-                                            if ui.selectable_label(selected, *k_type).clicked() {
-                                                settings.spec_draft_type_k = k_type.to_string();
-                                            }
-                                        }
-                                    });
-                                });
-                            }
-                        },
+                        "spec_draft_type_k",
+                        ext_q,
+                        &[i18n::t(Key::LabelSpecDraftTypeK, lang), "--spec-draft-type-k"],
+                        &mut settings.enable_spec_draft_type_k,
+                        &mut settings.spec_draft_type_k,
+                        Key::LabelSpecDraftTypeK,
+                        Key::LabelSpecDraftTypeK,
+                        Some(Key::HelpSpecDraftTypeK),
+                        None,
+                        &draft_kv_types,
+                        pal,
+                        lang,
                     );
-                    // 推测解码 KV 类型 V + 启用开关
-                    searchable(
+                    enable_chips_str(
                         ui,
-                        &[
-                            i18n::t(i18n::Key::LabelSpecDraftTypeV, lang),
-                            "--spec-draft-type-v",
-                        ],
-                        accent,
-                        |ui| {
-                            ui.horizontal(|ui| {
-                                widgets::toggle(
-                                    ui,
-                                    &mut settings.enable_spec_draft_type_v,
-                                    "",
-                                    accent,
-                                );
-                                ui.label(i18n::t(i18n::Key::LabelSpecDraftTypeV, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::HelpSpecDraftTypeV, lang),
-                                );
-                            });
-                            if settings.enable_spec_draft_type_v {
-                                ui.indent("spec_draft_type_v_opt", |ui| {
-                                    let spec_v_types = [
-                                        "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1",
-                                        "iq4_nl", "q5_0", "q5_1",
-                                    ];
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 6.0;
-                                        for v_type in &spec_v_types {
-                                            let selected = settings.spec_draft_type_v == *v_type;
-                                            if ui.selectable_label(selected, *v_type).clicked() {
-                                                settings.spec_draft_type_v = v_type.to_string();
-                                            }
-                                        }
-                                    });
-                                });
-                            }
-                        },
+                        "spec_draft_type_v",
+                        ext_q,
+                        &[i18n::t(Key::LabelSpecDraftTypeV, lang), "--spec-draft-type-v"],
+                        &mut settings.enable_spec_draft_type_v,
+                        &mut settings.spec_draft_type_v,
+                        Key::LabelSpecDraftTypeV,
+                        Key::LabelSpecDraftTypeV,
+                        Some(Key::HelpSpecDraftTypeV),
+                        None,
+                        &draft_kv_types,
+                        pal,
+                        lang,
                     );
                 }
             }
-            // ngram 各类型独立参数：选中的类型各自显示一组 size-n / size-m / min-hits（可叠加）
-            for (ngram_ty, labels, values) in [
+
+            // ngram-* 类型参数
+            for (ngram_ty, (k_n, k_m, k_h), (v_n, v_m, v_h)) in [
                 (
                     "ngram-simple",
                     (
-                        i18n::Key::SpecNgramSimpleSizeNLabel,
-                        i18n::Key::SpecNgramSimpleSizeMLabel,
-                        i18n::Key::SpecNgramSimpleMinHitsLabel,
+                        Key::SpecNgramSimpleSizeNLabel,
+                        Key::SpecNgramSimpleSizeMLabel,
+                        Key::SpecNgramSimpleMinHitsLabel,
                     ),
                     (
                         &mut settings.spec_ngram_simple_size_n,
@@ -2821,9 +2771,9 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                 (
                     "ngram-map-k",
                     (
-                        i18n::Key::SpecNgramMapKSizeNLabel,
-                        i18n::Key::SpecNgramMapKSizeMLabel,
-                        i18n::Key::SpecNgramMapKMinHitsLabel,
+                        Key::SpecNgramMapKSizeNLabel,
+                        Key::SpecNgramMapKSizeMLabel,
+                        Key::SpecNgramMapKMinHitsLabel,
                     ),
                     (
                         &mut settings.spec_ngram_map_k_size_n,
@@ -2834,9 +2784,9 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                 (
                     "ngram-map-k4v",
                     (
-                        i18n::Key::SpecNgramMapK4VSizeNLabel,
-                        i18n::Key::SpecNgramMapK4VSizeMLabel,
-                        i18n::Key::SpecNgramMapK4VMinHitsLabel,
+                        Key::SpecNgramMapK4VSizeNLabel,
+                        Key::SpecNgramMapK4VSizeMLabel,
+                        Key::SpecNgramMapK4VMinHitsLabel,
                     ),
                     (
                         &mut settings.spec_ngram_map_k4v_size_n,
@@ -2846,1795 +2796,1422 @@ pub fn ui(ui: &mut egui::Ui, settings: &mut AppSettings, lang: &i18n::Language) 
                 ),
             ] {
                 if settings.spec_type.split(',').any(|s| s.trim() == ngram_ty) {
-                    let (k_n, k_m, k_h) = labels;
-                    let (v_n, v_m, v_h) = values;
-                    let flag_n = format!("--spec-{}-size-n", ngram_ty);
-                    let flag_m = format!("--spec-{}-size-m", ngram_ty);
-                    let flag_h = format!("--spec-{}-min-hits", ngram_ty);
-                    searchable(ui, &[i18n::t(k_n, lang), flag_n.as_str()], accent, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(k_n, lang));
-                            ui.add(egui::DragValue::new(v_n).range(1..=256));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecNgramSizeN, lang),
-                            );
-                        });
-                    });
-                    searchable(ui, &[i18n::t(k_m, lang), flag_m.as_str()], accent, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(k_m, lang));
-                            ui.add(egui::DragValue::new(v_m).range(1..=256));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecNgramSizeM, lang),
-                            );
-                        });
-                    });
-                    searchable(ui, &[i18n::t(k_h, lang), flag_h.as_str()], accent, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(k_h, lang));
-                            ui.add(egui::DragValue::new(v_h).range(1..=128));
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecNgramMinHits, lang),
-                            );
-                        });
-                    });
+                    plain_drag_num(
+                        ui,
+                        &format!("{ngram_ty}_n"),
+                        ext_q,
+                        &[i18n::t(k_n, lang)],
+                        v_n,
+                        k_n,
+                        Some(Key::HelpSpecNgramSizeN),
+                        None,
+                        1..=256,
+                        1.0,
+                        pal,
+                        lang,
+                    );
+                    plain_drag_num(
+                        ui,
+                        &format!("{ngram_ty}_m"),
+                        ext_q,
+                        &[i18n::t(k_m, lang)],
+                        v_m,
+                        k_m,
+                        Some(Key::HelpSpecNgramSizeM),
+                        None,
+                        1..=256,
+                        1.0,
+                        pal,
+                        lang,
+                    );
+                    plain_drag_num(
+                        ui,
+                        &format!("{ngram_ty}_h"),
+                        ext_q,
+                        &[i18n::t(k_h, lang)],
+                        v_h,
+                        k_h,
+                        Some(Key::HelpSpecNgramMinHits),
+                        None,
+                        1..=128,
+                        1.0,
+                        pal,
+                        lang,
+                    );
                 }
             }
-            // ngram-mod 专用参数（n-min / n-max / n-match）
+
             if settings.spec_type.split(',').any(|s| s == "ngram-mod") {
-                searchable(
+                plain_drag_num(
                     ui,
-                    &[
-                        i18n::t(i18n::Key::SpecNgramModNMinLabel, lang),
-                        "--spec-ngram-mod-n-min",
-                    ],
-                    accent,
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::SpecNgramModNMinLabel, lang));
-                            ui.add(
-                                egui::DragValue::new(&mut settings.spec_ngram_mod_n_min)
-                                    .range(1..=256),
-                            );
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecNgramModNMin, lang),
-                            );
-                        });
-                    },
+                    "ngram_mod_n_min",
+                    ext_q,
+                    &[i18n::t(Key::SpecNgramModNMinLabel, lang)],
+                    &mut settings.spec_ngram_mod_n_min,
+                    Key::SpecNgramModNMinLabel,
+                    Some(Key::HelpSpecNgramModNMin),
+                    None,
+                    1..=256,
+                    1.0,
+                    pal,
+                    lang,
                 );
-                searchable(
+                plain_drag_num(
                     ui,
-                    &[
-                        i18n::t(i18n::Key::SpecNgramModNMaxLabel, lang),
-                        "--spec-ngram-mod-n-max",
-                    ],
-                    accent,
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::SpecNgramModNMaxLabel, lang));
-                            ui.add(
-                                egui::DragValue::new(&mut settings.spec_ngram_mod_n_max)
-                                    .range(1..=256),
-                            );
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecNgramModNMax, lang),
-                            );
-                        });
-                    },
+                    "ngram_mod_n_max",
+                    ext_q,
+                    &[i18n::t(Key::SpecNgramModNMaxLabel, lang)],
+                    &mut settings.spec_ngram_mod_n_max,
+                    Key::SpecNgramModNMaxLabel,
+                    Some(Key::HelpSpecNgramModNMax),
+                    None,
+                    1..=256,
+                    1.0,
+                    pal,
+                    lang,
                 );
-                searchable(
+                plain_drag_num(
                     ui,
-                    &[
-                        i18n::t(i18n::Key::SpecNgramModNMatchLabel, lang),
-                        "--spec-ngram-mod-n-match",
-                    ],
-                    accent,
-                    |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::SpecNgramModNMatchLabel, lang));
-                            ui.add(
-                                egui::DragValue::new(&mut settings.spec_ngram_mod_n_match)
-                                    .range(1..=128),
-                            );
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpSpecNgramModNMatch, lang),
-                            );
-                        });
-                    },
+                    "ngram_mod_n_match",
+                    ext_q,
+                    &[i18n::t(Key::SpecNgramModNMatchLabel, lang)],
+                    &mut settings.spec_ngram_mod_n_match,
+                    Key::SpecNgramModNMatchLabel,
+                    Some(Key::HelpSpecNgramModNMatch),
+                    None,
+                    1..=128,
+                    1.0,
+                    pal,
+                    lang,
                 );
             }
         },
     );
+    r.min.y
+}
 
-    // ── 多模态 ──
-    widgets::card(ui, i18n::t(i18n::Key::Multimodal, lang), accent, |ui| {
-        // 多模态投影文件 --mmproj-auto / --no-mmproj
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableMmprojAuto, lang),
-                i18n::t(i18n::Key::LabelMmprojAuto, lang),
-                "--mmproj-auto",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_mmproj_auto, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableMmprojAuto, lang));
-                    helper::help_button_inline(
+fn card_multimodal(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
+        ui,
+        i18n::t(Key::Multimodal, lang),
+        pal,
+        card_w,
+        |ui| {
+            enable_chips_str(
+                ui,
+                "mmproj_auto",
+                ext_q,
+                &[i18n::t(Key::EnableMmprojAuto, lang), i18n::t(Key::LabelMmprojAuto, lang), "--mmproj-auto"],
+                &mut settings.enable_mmproj_auto,
+                &mut settings.mmproj_auto,
+                Key::EnableMmprojAuto,
+                Key::LabelMmprojAuto,
+                Some(Key::HelpMmprojAuto),
+                None,
+                &[
+                    ("auto", i18n::t(Key::MmprojAuto, lang)),
+                    ("no-mmproj", i18n::t(Key::MmprojOff, lang)),
+                    ("no-mmproj-auto", i18n::t(Key::MmprojNoAuto, lang)),
+                ],
+                pal,
+                lang,
+            );
+
+            // --mmproj-offload
+            searchable(
+                ui,
+                &[i18n::t(Key::EnableMmprojOffload, lang), i18n::t(Key::LabelMmprojOffload, lang)],
+                ext_q,
+                pal,
+                |ui| {
+                    widgets::figma_toggle_row(
                         ui,
-                        &i18n::arg_hint("--mmproj-auto / --no-mmproj / --no-mmproj-auto", lang),
+                        ui.id().with("en_mmproj_offload"),
+                        &mut settings.enable_mmproj_offload,
+                        i18n::t(Key::EnableMmprojOffload, lang),
+                        Some(i18n::t(Key::HelpMmprojOffload, lang)),
+                        pal,
                     );
-                });
-                if settings.enable_mmproj_auto {
-                    ui.indent("mmproj_auto_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::LabelMmprojAuto, lang));
-                            let mm_vals = ["auto", "no-mmproj", "no-mmproj-auto"];
-                            let mm_labels = [
-                                i18n::t(i18n::Key::MmprojAuto, lang),
-                                i18n::t(i18n::Key::MmprojOff, lang),
-                                i18n::t(i18n::Key::MmprojNoAuto, lang),
+                    if settings.enable_mmproj_offload {
+                        ui.add_space(6.0);
+                        ui.indent("mmproj_offload_ind", |ui| {
+                            let opts = [
+                                (i18n::t(Key::MmprojOffloadOn, lang), settings.mmproj_offload),
+                                (i18n::t(Key::MmprojOffloadOff, lang), !settings.mmproj_offload),
                             ];
-                            let mut mm_idx = mm_vals
-                                .iter()
-                                .position(|v| *v == settings.mmproj_auto)
-                                .unwrap_or(0);
-                            widgets::segmented(ui, &mm_labels, &mut mm_idx, accent);
-                            settings.mmproj_auto = mm_vals[mm_idx].to_string();
-                            helper::help_button_inline(
+                            if let Some(idx) = widgets::figma_chip_group(
                                 ui,
-                                i18n::t(i18n::Key::HelpMmprojAuto, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
-        // 投影 GPU 卸载 --mmproj-offload / --no-mmproj-offload
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::EnableMmprojOffload, lang),
-                i18n::t(i18n::Key::LabelMmprojOffload, lang),
-                "--mmproj-offload",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    widgets::toggle(ui, &mut settings.enable_mmproj_offload, "", accent);
-                    ui.label(i18n::t(i18n::Key::EnableMmprojOffload, lang));
-                    helper::help_button_inline(
-                        ui,
-                        &i18n::arg_hint("--mmproj-offload / --no-mmproj-offload", lang),
-                    );
-                });
-                if settings.enable_mmproj_offload {
-                    ui.indent("mmproj_offload_opt", |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(i18n::t(i18n::Key::LabelMmprojOffload, lang));
-                            let offload_vals = [true, false];
-                            let offload_labels = [
-                                i18n::t(i18n::Key::MmprojOffloadOn, lang),
-                                i18n::t(i18n::Key::MmprojOffloadOff, lang),
-                            ];
-                            let mut offload_idx = if settings.mmproj_offload { 0 } else { 1 };
-                            widgets::segmented(ui, &offload_labels, &mut offload_idx, accent);
-                            settings.mmproj_offload = offload_vals[offload_idx];
-                            helper::help_button_inline(
-                                ui,
-                                i18n::t(i18n::Key::HelpMmprojOffload, lang),
-                            );
-                        });
-                    });
-                }
-            },
-        );
-        // 投影设备 --mmproj-device
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::LabelMmprojDevice, lang),
-                "--mmproj-device",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelMmprojDevice, lang));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut settings.mmproj_device)
-                            .desired_width(120.0),
-                    );
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMmprojDevice, lang));
-                });
-            },
-        );
-        // 查看设备列表按钮（与「设备 --device」一致）
-        let mmproj_server_available = !settings.server_path.as_os_str().is_empty()
-            && settings
-                .server_path
-                .file_name()
-                .map(|f| f.to_string_lossy().contains("llama-server"))
-                .unwrap_or(false);
-        let mmproj_btn = ui.add_enabled(
-            mmproj_server_available,
-            winui::FluentButton::new(i18n::t(i18n::Key::BtnViewServerDeviceList, lang)),
-        );
-        if mmproj_btn.clicked() {
-            if settings.show_mmproj_device_list {
-                settings.show_mmproj_device_list = false;
-            } else {
-                settings.mmproj_device_list_output.clear();
-                let mut cmd = std::process::Command::new(&settings.server_path);
-                cmd.arg("--list-devices")
-                    .stdout(std::process::Stdio::piped())
-                    .stderr(std::process::Stdio::piped());
-                #[cfg(target_os = "windows")]
-                {
-                    use std::os::windows::process::CommandExt;
-                    cmd.creation_flags(0x0800_0000u32);
-                }
-                match cmd.output() {
-                    Ok(output) => {
-                        let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                        let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-                        let raw = if !stdout.is_empty() {
-                            stdout
-                        } else if !stderr.is_empty() {
-                            stderr
-                        } else {
-                            String::new()
-                        };
-                        // 只保留设备行：缩进且含 ":" 的行（如 "CUDA0: NVIDIA RTX 3090 (24576 MiB)"）
-                        let devices: Vec<String> = raw
-                            .lines()
-                            .filter(|line| {
-                                line.starts_with(char::is_whitespace)
-                                    && line.trim().contains(':')
-                                    && !line.contains("Available devices")
-                            })
-                            .map(|line| line.trim().to_string())
-                            .collect();
-                        if devices.is_empty() {
-                            settings.mmproj_device_list_output =
-                                i18n::t(i18n::Key::HintServerDeviceListEmpty, lang).to_string();
-                        } else {
-                            settings.mmproj_device_list_output = devices.join("\n");
-                        }
-                    }
-                    Err(e) => {
-                        settings.mmproj_device_list_output = format!("执行失败: {}", e);
-                    }
-                }
-                settings.show_mmproj_device_list = true;
-            }
-        }
-        if settings.show_mmproj_device_list {
-            ui.label(i18n::t(i18n::Key::LabelDeviceListTitle, lang));
-            if settings.mmproj_device_list_output.is_empty()
-                || settings.mmproj_device_list_output
-                    == i18n::t(i18n::Key::HintServerDeviceListEmpty, lang)
-            {
-                ui.label(i18n::t(i18n::Key::HintServerDeviceListEmpty, lang));
-            } else {
-                let mmproj_rpc_nodes: Vec<String> = settings
-                    .rpc_endpoints
-                    .split(',')
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-
-                for line in settings.mmproj_device_list_output.lines() {
-                    if !line.is_empty() {
-                        let dot_color = if line.contains("AMD") {
-                            egui::Color32::from_rgb(220, 50, 50) // AMD 红色
-                        } else if line.contains("NVIDIA") {
-                            egui::Color32::from_rgb(50, 180, 50) // NVIDIA 绿色
-                        } else if line.contains("Intel") || line.contains("INTEL") {
-                            egui::Color32::from_rgb(50, 100, 220) // Intel 蓝色
-                        } else {
-                            accent // 其他使用主题色
-                        };
-
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("●").color(dot_color).size(10.0));
-                            ui.label(
-                                egui::RichText::new(line)
-                                    .color(ui.visuals().text_color())
-                                    .size(13.0),
-                            );
-
-                            let device_entry = line.split(':').next().map(|s| s.trim().to_string());
-
-                            if let Some(ref entry) = device_entry {
-                                let already_added =
-                                    settings.mmproj_device.split(',').any(|s| s.trim() == entry);
-                                let add_btn = ui.add_enabled(
-                                    !already_added,
-                                    winui::FluentButton::new(i18n::t(
-                                        i18n::Key::BtnAddToMmprojDevice,
-                                        lang,
-                                    )),
-                                );
-                                if add_btn.clicked() {
-                                    if settings.mmproj_device.is_empty() {
-                                        settings.mmproj_device = entry.clone();
-                                    } else {
-                                        settings.mmproj_device =
-                                            format!("{},{}", settings.mmproj_device, entry);
-                                    }
-                                }
+                                ui.id().with("mmproj_offload_chips"),
+                                &opts,
+                                pal,
+                            ) {
+                                settings.mmproj_offload = idx == 0;
                             }
                         });
                     }
-                }
+                },
+            );
+            ui.add_space(8.0);
 
-                if !mmproj_rpc_nodes.is_empty() {
-                    let rpc_color = egui::Color32::from_rgb(180, 120, 255); // 紫色
-                    let mut rpc_idx = 0usize;
-                    for addr in mmproj_rpc_nodes.iter() {
-                        let is_multi_gpu = addr.ends_with('+');
-                        let display_addr = addr.trim_end_matches('+');
-                        let count = if is_multi_gpu { 2 } else { 1 };
-                        for offset in 0..count {
-                            let idx = rpc_idx + offset;
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("●").color(rpc_color).size(10.0));
-                                let rpc_label = format!("RPC{}: {}", idx, display_addr);
-                                ui.label(
-                                    egui::RichText::new(&rpc_label)
-                                        .color(ui.visuals().text_color())
-                                        .size(13.0),
-                                );
-                                if is_multi_gpu {
-                                    let tag_color = egui::Color32::from_rgb(255, 165, 0);
-                                    ui.label(
-                                        egui::RichText::new("MULTI-GPU")
-                                            .color(tag_color)
-                                            .size(10.0),
-                                    );
-                                }
+            plain_text_row(
+                ui,
+                "mmproj_device",
+                ext_q,
+                &[i18n::t(Key::LabelMmprojDevice, lang), "--mmproj-device"],
+                &mut settings.mmproj_device,
+                Key::LabelMmprojDevice,
+                Some(Key::HelpMmprojDevice),
+                None,
+                inner_w,
+                pal,
+                lang,
+            );
+            render_device_probe(
+                ui,
+                "mmproj_dev_probe",
+                &settings.server_path,
+                &settings.rpc_endpoints,
+                &mut settings.mmproj_device,
+                &mut settings.show_mmproj_device_list,
+                &mut settings.mmproj_device_list_output,
+                Key::BtnAddToMmprojDevice,
+                pal,
+                lang,
+            );
+            ui.add_space(10.0);
 
-                                let rpc_entry = format!("RPC{}", idx);
-                                let already_added = settings
-                                    .mmproj_device
-                                    .split(',')
-                                    .any(|s| s.trim() == rpc_entry);
-                                let add_btn = ui.add_enabled(
-                                    !already_added,
-                                    winui::FluentButton::new(i18n::t(
-                                        i18n::Key::BtnAddToMmprojDevice,
-                                        lang,
-                                    )),
-                                );
-                                if add_btn.clicked() {
-                                    if settings.mmproj_device.is_empty() {
-                                        settings.mmproj_device = rpc_entry;
-                                    } else {
-                                        settings.mmproj_device =
-                                            format!("{},{}", settings.mmproj_device, rpc_entry);
-                                    }
-                                }
-                            });
-                        }
-                        rpc_idx += count;
-                    }
-                }
-            }
-        }
-        ui.separator();
-        // 图片最小 Token --image-min-tokens
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::LabelImageMinTokens, lang),
-                "--image-min-tokens",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelImageMinTokens, lang));
-                    ui.add(
-                        egui::DragValue::new(&mut settings.image_min_tokens)
-                            .range(0..=32768)
-                            .speed(1),
+            plain_drag_num(
+                ui,
+                "image_min_tokens",
+                ext_q,
+                &[i18n::t(Key::LabelImageMinTokens, lang), "--image-min-tokens"],
+                &mut settings.image_min_tokens,
+                Key::LabelImageMinTokens,
+                Some(Key::HelpImageTokens),
+                None,
+                0..=32768,
+                1.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "image_max_tokens",
+                ext_q,
+                &[i18n::t(Key::LabelImageMaxTokens, lang), "--image-max-tokens"],
+                &mut settings.image_max_tokens,
+                Key::LabelImageMaxTokens,
+                Some(Key::HelpImageTokens),
+                None,
+                0..=32768,
+                1.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "mtmd_batch_max_tokens",
+                ext_q,
+                &[i18n::t(Key::LabelMtmdBatchMaxTokens, lang)],
+                &mut settings.mtmd_batch_max_tokens,
+                Key::LabelMtmdBatchMaxTokens,
+                Some(Key::HelpMtmdBatch),
+                None,
+                1..=32768,
+                1.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "video_fps",
+                ext_q,
+                &[i18n::t(Key::LabelVideoFps, lang), "--video-fps"],
+                &mut settings.video_fps,
+                Key::LabelVideoFps,
+                Some(Key::HelpVideoFps),
+                None,
+                0.1..=60.0,
+                0.1,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "video_timestamp_interval",
+                ext_q,
+                &[i18n::t(Key::LabelVideoTimestampInterval, lang)],
+                &mut settings.video_timestamp_interval,
+                Key::LabelVideoTimestampInterval,
+                Some(Key::HelpVideoTimestamp),
+                None,
+                0..=60000,
+                100.0,
+                pal,
+                lang,
+            );
+
+            searchable(
+                ui,
+                &[i18n::t(Key::LabelVideoFfmpegDir, lang)],
+                ext_q,
+                pal,
+                |ui| {
+                    widgets::figma_field_header(
+                        ui,
+                        i18n::t(Key::LabelVideoFfmpegDir, lang),
+                        Some(i18n::t(Key::HelpVideoFfmpegDir, lang)),
+                        pal,
                     );
-                    ui.small(i18n::default_hint("0", lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpImageTokens, lang));
-                });
-            },
-        );
-        // 图片最大 Token --image-max-tokens
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::LabelImageMaxTokens, lang),
-                "--image-max-tokens",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelImageMaxTokens, lang));
-                    ui.add(
-                        egui::DragValue::new(&mut settings.image_max_tokens)
-                            .range(0..=32768)
-                            .speed(1),
-                    );
-                    ui.small(i18n::default_hint("0", lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpImageTokens, lang));
-                });
-            },
-        );
-        // 批次最大 Token --mtmd-batch-max-tokens
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::LabelMtmdBatchMaxTokens, lang),
-                "--mtmd-batch-max-tokens",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelMtmdBatchMaxTokens, lang));
-                    ui.add(
-                        egui::DragValue::new(&mut settings.mtmd_batch_max_tokens)
-                            .range(1..=32768)
-                            .speed(1),
-                    );
-                    ui.small(i18n::default_hint("1024", lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMtmdBatch, lang));
-                });
-            },
-        );
-        ui.separator();
-        // 视频帧率 --video-fps
-        searchable(
-            ui,
-            &[i18n::t(i18n::Key::LabelVideoFps, lang), "--video-fps"],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelVideoFps, lang));
-                    ui.add(
-                        egui::DragValue::new(&mut settings.video_fps)
-                            .range(0.1..=60.0)
-                            .speed(0.1)
-                            .fixed_decimals(1),
-                    );
-                    ui.small(i18n::default_hint("4.0", lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpVideoFps, lang));
-                });
-            },
-        );
-        // 时间戳间隔 --video-timestamp-interval
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::LabelVideoTimestampInterval, lang),
-                "--video-timestamp-interval",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelVideoTimestampInterval, lang));
-                    ui.add(
-                        egui::DragValue::new(&mut settings.video_timestamp_interval)
-                            .range(0..=60000)
-                            .speed(100),
-                    );
-                    ui.small(i18n::default_hint("5000", lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpVideoTimestamp, lang));
-                });
-            },
-        );
-        // FFmpeg 目录 --video-ffmpeg-dir
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::LabelVideoFfmpegDir, lang),
-                "--video-ffmpeg-dir",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelVideoFfmpegDir, lang));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut settings.video_ffmpeg_dir)
-                            .desired_width(200.0),
-                    );
-                    if ui
-                        .add(winui::FluentButton::new(i18n::t(
-                            i18n::Key::BtnBrowse,
-                            lang,
-                        )))
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
+                        widgets::figma_input_box(
+                            ui,
+                            ui.id().with("video_ffmpeg_dir"),
+                            &mut settings.video_ffmpeg_dir,
+                            (inner_w - 110.0).max(160.0),
+                            "",
+                            pal,
+                        );
+                        if widgets::figma_auto_pill(
+                            ui,
+                            ui.id().with("video_ffmpeg_browse"),
+                            i18n::t(Key::BtnBrowse, lang),
+                            false,
+                            true,
+                            pal,
+                        )
                         .clicked()
-                    {
-                        if let Some(path) = rfd::FileDialog::new()
-                            .set_title("Select ffmpeg directory")
-                            .pick_folder()
                         {
-                            settings.video_ffmpeg_dir = path.to_string_lossy().to_string();
+                            if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                                settings.video_ffmpeg_dir = path.to_string_lossy().to_string();
+                            }
                         }
-                    }
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpVideoFfmpegDir, lang));
-                });
-            },
-        );
-    });
-
-    // ── 线程与生成长度 ──
-    widgets::card(ui, i18n::t(i18n::Key::SectionThreads, lang), accent, |ui| {
-        searchable(
-            ui,
-            &[i18n::t(i18n::Key::LabelThreads, lang), "--threads"],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelThreads, lang));
-                    ui.add(egui::DragValue::new(&mut settings.threads).range(-1..=256));
-                    ui.small(i18n::t(i18n::Key::HintThreadsDefault, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpThreads, lang));
-                });
-            },
-        );
-        searchable(
-            ui,
-            &[
-                i18n::t(i18n::Key::LabelThreadsBatch, lang),
-                "--threads-batch",
-            ],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelThreadsBatch, lang));
-                    ui.add(egui::DragValue::new(&mut settings.threads_batch).range(-1..=256));
-                    ui.small(i18n::t(i18n::Key::HintThreadsBatchDefault, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpThreadsBatch, lang));
-                });
-            },
-        );
-        searchable(
-            ui,
-            &[i18n::t(i18n::Key::LabelNPredict, lang), "--predict"],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelNPredict, lang));
-                    ui.add(
-                        egui::DragValue::new(&mut settings.n_predict)
-                            .range(-1..=65536)
-                            .speed(128),
-                    );
-                    ui.small(i18n::t(i18n::Key::HintNPredictLimit, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpNPredict, lang));
-                });
-            },
-        );
-        searchable(
-            ui,
-            &[i18n::t(i18n::Key::LabelKeep, lang), "--keep"],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelKeep, lang));
-                    ui.add(
-                        egui::DragValue::new(&mut settings.keep)
-                            .range(0..=8192)
-                            .speed(16),
-                    );
-                    ui.small(i18n::t(i18n::Key::HintKeepNone, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpKeep, lang));
-                });
-            },
-        );
-        searchable(
-            ui,
-            &[i18n::t(i18n::Key::LabelSeed, lang), "--seed"],
-            accent,
-            |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(i18n::t(i18n::Key::LabelSeed, lang));
-                    ui.add(
-                        egui::DragValue::new(&mut settings.seed)
-                            .range(-1..=i32::MAX as i64)
-                            .speed(1),
-                    );
-                    ui.small(i18n::t(i18n::Key::HintSeedRandom, lang));
-                    helper::help_button_inline(ui, i18n::t(i18n::Key::HelpSeed, lang));
-                });
-            },
-        );
-    });
-
-    // ── 采样参数 ──
-    widgets::card(
-        ui,
-        i18n::t(i18n::Key::SectionSampling, lang),
-        accent,
-        |ui| {
-            // 频率惩罚（--frequency-penalty）
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::AdvFrequencyPenalty, lang),
-                    "--frequency-penalty",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvFrequencyPenalty, lang));
-                        ui.add(
-                            winui::FluentSlider::new(&mut settings.frequency_penalty, -2.0..=2.0)
-                                .step_by(0.01)
-                                .show_value(true),
-                        );
-                        ui.small(i18n::default_hint("0", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvFrequencyPenaltyHint, lang),
-                        );
                     });
-                },
-            );
-            // 重复惩罚窗口（--repeat-last-n）
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::AdvRepeatLastN, lang), "--repeat-last-n"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvRepeatLastN, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.repeat_last_n)
-                                .range(-1..=65536)
-                                .speed(16),
-                        );
-                        ui.small(i18n::default_hint("-1", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvRepeatLastNHint, lang),
-                        );
-                    });
-                },
-            );
-            // DRY 采样（--dry-*，multiplier > 0 时整组生效）
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::AdvDryMultiplier, lang),
-                    "--dry-multiplier",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvDryMultiplier, lang));
-                        ui.add(
-                            winui::FluentSlider::new(&mut settings.dry_multiplier, 0.0..=5.0)
-                                .step_by(0.01)
-                                .show_value(true),
-                        );
-                        ui.small(i18n::default_hint("0", lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvDryHint, lang));
-                    });
-                    if settings.dry_multiplier > 0.0 {
-                        ui.indent("dry_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::AdvDryBase, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.dry_base)
-                                        .range(0.0..=10.0)
-                                        .speed(0.05),
-                                );
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::AdvDryBaseHint, lang),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::AdvDryAllowedLength, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.dry_allowed_length)
-                                        .range(0..=64)
-                                        .speed(1),
-                                );
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::AdvDryAllowedLengthHint, lang),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::AdvDryPenaltyLastN, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.dry_penalty_last_n)
-                                        .range(0..=65536)
-                                        .speed(16),
-                                );
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::AdvDryPenaltyLastNHint, lang),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::AdvDrySequenceBreaker, lang));
-                                ui.add(winui::FluentTextEdit::new(
-                                    &mut settings.dry_sequence_breaker,
-                                ));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::AdvDrySequenceBreakerHint, lang),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-            // Logit 偏置（--logit-bias）
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::AdvLogitBias, lang), "--logit-bias"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvLogitBias, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.logit_bias));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvLogitBiasHint, lang));
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnableTemperature, lang),
-                    i18n::t(i18n::Key::LabelTemperature, lang),
-                    "--temperature",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_temperature, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableTemperature, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpTemperature, lang));
-                    });
-                    if settings.enable_temperature {
-                        ui.indent("temperature_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelTemperature, lang));
-                                ui.add(
-                                    winui::FluentSlider::new(&mut settings.temperature, 0.0..=2.0)
-                                        .step_by(0.01)
-                                        .show_value(true),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-            // top_p
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnableTopP, lang),
-                    i18n::t(i18n::Key::LabelTopP, lang),
-                    "--top-p",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_top_p, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableTopP, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpTopP, lang));
-                    });
-                    if settings.enable_top_p {
-                        ui.indent("top_p_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelTopP, lang));
-                                ui.add(
-                                    winui::FluentSlider::new(&mut settings.top_p, 0.0..=1.0)
-                                        .step_by(0.01)
-                                        .show_value(true),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-            // top_k
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnableTopK, lang),
-                    i18n::t(i18n::Key::LabelTopK, lang),
-                    "--top-k",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_top_k, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableTopK, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpTopK, lang));
-                    });
-                    if settings.enable_top_k {
-                        ui.indent("top_k_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelTopK, lang));
-                                ui.add(egui::DragValue::new(&mut settings.top_k).range(0..=1000));
-                            });
-                        });
-                    }
-                },
-            );
-            // 重复惩罚
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnableRepeatPenalty, lang),
-                    i18n::t(i18n::Key::LabelRepeatPenalty, lang),
-                    "--repeat-penalty",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_repeat_penalty, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableRepeatPenalty, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpRepeatPenalty, lang));
-                    });
-                    if settings.enable_repeat_penalty {
-                        ui.indent("repeat_penalty_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelRepeatPenalty, lang));
-                                ui.add(
-                                    winui::FluentSlider::new(
-                                        &mut settings.repeat_penalty,
-                                        0.0..=2.0,
-                                    )
-                                    .step_by(0.01)
-                                    .show_value(true),
-                                );
-                            });
-                        });
-                    }
-                },
-            );
-            // 存在惩罚
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::EnablePresencePenalty, lang),
-                    i18n::t(i18n::Key::LabelPresencePenalty, lang),
-                    "--presence-penalty",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_presence_penalty, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnablePresencePenalty, lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::HelpPresencePenalty, lang),
-                        );
-                    });
-                    if settings.enable_presence_penalty {
-                        ui.indent("presence_penalty_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelPresencePenalty, lang));
-                                ui.add(
-                                    winui::FluentSlider::new(
-                                        &mut settings.presence_penalty,
-                                        -2.0..=2.0,
-                                    )
-                                    .step_by(0.01)
-                                    .show_value(true),
-                                );
-                            });
-                        });
-                    }
                 },
             );
         },
     );
+    r.min.y
+}
 
-    // ── 采样器扩展 ──
-    widgets::card(
+fn card_threads(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
         ui,
-        i18n::t(i18n::Key::SectionSamplers, lang),
-        accent,
+        i18n::t(Key::SectionThreads, lang),
+        pal,
+        card_w,
         |ui| {
-            // Min-P
+            plain_drag_num(
+                ui,
+                "threads",
+                ext_q,
+                &[i18n::t(Key::LabelThreads, lang), "--threads"],
+                &mut settings.threads,
+                Key::LabelThreads,
+                Some(Key::HelpThreads),
+                Some(Key::HintThreadsDefault),
+                -1..=256,
+                1.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "threads_batch",
+                ext_q,
+                &[i18n::t(Key::LabelThreadsBatch, lang), "--threads-batch"],
+                &mut settings.threads_batch,
+                Key::LabelThreadsBatch,
+                Some(Key::HelpThreadsBatch),
+                Some(Key::HintThreadsBatchDefault),
+                -1..=256,
+                1.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "n_predict",
+                ext_q,
+                &[i18n::t(Key::LabelNPredict, lang), "--predict"],
+                &mut settings.n_predict,
+                Key::LabelNPredict,
+                Some(Key::HelpNPredict),
+                Some(Key::HintNPredictLimit),
+                -1..=65536,
+                128.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "keep",
+                ext_q,
+                &[i18n::t(Key::LabelKeep, lang), "--keep"],
+                &mut settings.keep,
+                Key::LabelKeep,
+                Some(Key::HelpKeep),
+                Some(Key::HintKeepNone),
+                0..=8192,
+                16.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "seed",
+                ext_q,
+                &[i18n::t(Key::LabelSeed, lang), "--seed"],
+                &mut settings.seed,
+                Key::LabelSeed,
+                Some(Key::HelpSeed),
+                Some(Key::HintSeedRandom),
+                -1..=i32::MAX as i64,
+                1.0,
+                pal,
+                lang,
+            );
+        },
+    );
+    r.min.y
+}
+
+fn card_sampling(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
+        ui,
+        i18n::t(Key::SectionSampling, lang),
+        pal,
+        card_w,
+        |ui| {
             searchable(
                 ui,
-                &[
-                    i18n::t(i18n::Key::CheckboxMinP, lang),
-                    i18n::t(i18n::Key::LabelMinP, lang),
-                    "--min-p",
-                ],
-                accent,
+                &[i18n::t(Key::AdvFrequencyPenalty, lang), "--frequency-penalty"],
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_min_p, "", accent);
-                        ui.label(i18n::t(i18n::Key::CheckboxMinP, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMinP, lang));
-                    });
-                    if settings.enable_min_p {
-                        ui.indent("min_p_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelMinP, lang));
-                                ui.add(
-                                    winui::FluentSlider::new(&mut settings.min_p, 0.0..=1.0)
-                                        .step_by(0.001)
-                                        .show_value(true),
-                                );
-                            });
+                    widgets::figma_field_header(
+                        ui,
+                        i18n::t(Key::AdvFrequencyPenalty, lang),
+                        Some(i18n::t(Key::AdvFrequencyPenaltyHint, lang)),
+                        pal,
+                    );
+                    ui.add_space(4.0);
+                    figma_slider_f32(
+                        ui,
+                        ui.id().with("freq_penalty"),
+                        &mut settings.frequency_penalty,
+                        -2.0..=2.0,
+                        0.01,
+                        240.0,
+                        pal,
+                    );
+                },
+            );
+            ui.add_space(8.0);
+
+            plain_drag_num(
+                ui,
+                "repeat_last_n",
+                ext_q,
+                &[i18n::t(Key::AdvRepeatLastN, lang), "--repeat-last-n"],
+                &mut settings.repeat_last_n,
+                Key::AdvRepeatLastN,
+                Some(Key::AdvRepeatLastNHint),
+                None,
+                -1..=65536,
+                16.0,
+                pal,
+                lang,
+            );
+
+            searchable(
+                ui,
+                &[i18n::t(Key::AdvDryMultiplier, lang), "--dry-multiplier"],
+                ext_q,
+                pal,
+                |ui| {
+                    widgets::figma_field_header(
+                        ui,
+                        i18n::t(Key::AdvDryMultiplier, lang),
+                        Some(i18n::t(Key::AdvDryHint, lang)),
+                        pal,
+                    );
+                    ui.add_space(4.0);
+                    figma_slider_f32(
+                        ui,
+                        ui.id().with("dry_mult"),
+                        &mut settings.dry_multiplier,
+                        0.0..=5.0,
+                        0.05,
+                        240.0,
+                        pal,
+                    );
+                    if settings.dry_multiplier > 0.0 {
+                        ui.add_space(6.0);
+                        ui.indent("dry_ind", |ui| {
+                            plain_drag_num(
+                                ui,
+                                "dry_base",
+                                ext_q,
+                                &["--dry-base"],
+                                &mut settings.dry_base,
+                                Key::AdvDryBase,
+                                Some(Key::AdvDryBaseHint),
+                                None,
+                                0.0..=10.0,
+                                0.05,
+                                pal,
+                                lang,
+                            );
+                            plain_drag_num(
+                                ui,
+                                "dry_allowed_len",
+                                ext_q,
+                                &["--dry-allowed-length"],
+                                &mut settings.dry_allowed_length,
+                                Key::AdvDryAllowedLength,
+                                Some(Key::AdvDryAllowedLengthHint),
+                                None,
+                                0..=64,
+                                1.0,
+                                pal,
+                                lang,
+                            );
+                            plain_drag_num(
+                                ui,
+                                "dry_penalty_last_n",
+                                ext_q,
+                                &["--dry-penalty-last-n"],
+                                &mut settings.dry_penalty_last_n,
+                                Key::AdvDryPenaltyLastN,
+                                Some(Key::AdvDryPenaltyLastNHint),
+                                None,
+                                0..=65536,
+                                16.0,
+                                pal,
+                                lang,
+                            );
+                            plain_text_row(
+                                ui,
+                                "dry_seq_breaker",
+                                ext_q,
+                                &["--dry-sequence-breaker"],
+                                &mut settings.dry_sequence_breaker,
+                                Key::AdvDrySequenceBreaker,
+                                Some(Key::AdvDrySequenceBreakerHint),
+                                None,
+                                (inner_w - 40.0).max(200.0),
+                                pal,
+                                lang,
+                            );
                         });
                     }
                 },
             );
-            // Top-N-Sigma
-            searchable(
+            ui.add_space(8.0);
+
+            plain_text_row(
                 ui,
-                &[
-                    i18n::t(i18n::Key::CheckboxTopNSigma, lang),
-                    i18n::t(i18n::Key::LabelTopNSigma, lang),
-                    "--top-n-sigma",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_top_n_sigma, "", accent);
-                        ui.label(i18n::t(i18n::Key::CheckboxTopNSigma, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpTopNSigma, lang));
-                    });
-                    if settings.enable_top_n_sigma {
-                        ui.indent("top_n_sigma_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelTopNSigma, lang));
-                                ui.add(
-                                    winui::FluentSlider::new(&mut settings.top_n_sigma, -1.0..=1.0)
-                                        .step_by(0.01)
-                                        .show_value(true),
-                                );
-                            });
-                        });
-                    }
-                },
+                "logit_bias",
+                ext_q,
+                &[i18n::t(Key::AdvLogitBias, lang), "--logit-bias"],
+                &mut settings.logit_bias,
+                Key::AdvLogitBias,
+                Some(Key::AdvLogitBiasHint),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
+
+            enable_slider_row(
+                ui,
+                "temperature",
+                ext_q,
+                &[i18n::t(Key::EnableTemperature, lang), i18n::t(Key::LabelTemperature, lang), "--temp"],
+                &mut settings.enable_temperature,
+                &mut settings.temperature,
+                Key::EnableTemperature,
+                Key::LabelTemperature,
+                Some(Key::HelpTemperature),
+                0.0..=2.0,
+                0.01,
+                pal,
+                lang,
+            );
+            enable_slider_row(
+                ui,
+                "top_p",
+                ext_q,
+                &[i18n::t(Key::EnableTopP, lang), i18n::t(Key::LabelTopP, lang), "--top-p"],
+                &mut settings.enable_top_p,
+                &mut settings.top_p,
+                Key::EnableTopP,
+                Key::LabelTopP,
+                Some(Key::HelpTopP),
+                0.0..=1.0,
+                0.01,
+                pal,
+                lang,
+            );
+            enable_drag_num(
+                ui,
+                "top_k",
+                ext_q,
+                &[i18n::t(Key::EnableTopK, lang), i18n::t(Key::LabelTopK, lang), "--top-k"],
+                &mut settings.enable_top_k,
+                &mut settings.top_k,
+                Key::EnableTopK,
+                Key::LabelTopK,
+                Some(Key::HelpTopK),
+                None,
+                None,
+                0..=1000,
+                1.0,
+                pal,
+                lang,
+            );
+            enable_slider_row(
+                ui,
+                "repeat_penalty",
+                ext_q,
+                &[i18n::t(Key::EnableRepeatPenalty, lang), "--repeat-penalty"],
+                &mut settings.enable_repeat_penalty,
+                &mut settings.repeat_penalty,
+                Key::EnableRepeatPenalty,
+                Key::LabelRepeatPenalty,
+                Some(Key::HelpRepeatPenalty),
+                0.0..=2.0,
+                0.01,
+                pal,
+                lang,
+            );
+            enable_slider_row(
+                ui,
+                "presence_penalty",
+                ext_q,
+                &[i18n::t(Key::EnablePresencePenalty, lang), "--presence-penalty"],
+                &mut settings.enable_presence_penalty,
+                &mut settings.presence_penalty,
+                Key::EnablePresencePenalty,
+                Key::LabelPresencePenalty,
+                Some(Key::HelpPresencePenalty),
+                -2.0..=2.0,
+                0.01,
+                pal,
+                lang,
+            );
+        },
+    );
+    r.min.y
+}
+
+fn card_samplers(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
+        ui,
+        i18n::t(Key::SectionSamplers, lang),
+        pal,
+        card_w,
+        |ui| {
+            enable_slider_row(
+                ui,
+                "min_p",
+                ext_q,
+                &[i18n::t(Key::CheckboxMinP, lang), "--min-p"],
+                &mut settings.enable_min_p,
+                &mut settings.min_p,
+                Key::CheckboxMinP,
+                Key::LabelMinP,
+                Some(Key::HelpMinP),
+                0.0..=1.0,
+                0.01,
+                pal,
+                lang,
+            );
+            enable_slider_row(
+                ui,
+                "top_n_sigma",
+                ext_q,
+                &[i18n::t(Key::CheckboxTopNSigma, lang), "--top-n-sigma"],
+                &mut settings.enable_top_n_sigma,
+                &mut settings.top_n_sigma,
+                Key::CheckboxTopNSigma,
+                Key::LabelTopNSigma,
+                Some(Key::HelpTopNSigma),
+                -1.0..=1.0,
+                0.01,
+                pal,
+                lang,
+            );
+
             // XTC
             searchable(
                 ui,
-                &[
-                    i18n::t(i18n::Key::CheckboxXtc, lang),
-                    i18n::t(i18n::Key::LabelXtcProbability, lang),
-                    i18n::t(i18n::Key::LabelXtcThreshold, lang),
-                    "--xtc-probability",
-                ],
-                accent,
+                &[i18n::t(Key::CheckboxXtc, lang), "--xtc-probability", "--xtc-threshold"],
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_xtc, "", accent);
-                        ui.label(i18n::t(i18n::Key::CheckboxXtc, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpXtc, lang));
-                    });
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("en_xtc"),
+                        &mut settings.enable_xtc,
+                        i18n::t(Key::CheckboxXtc, lang),
+                        Some(i18n::t(Key::HelpXtc, lang)),
+                        pal,
+                    );
                     if settings.enable_xtc {
-                        ui.indent("xtc_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelXtcProbability, lang));
-                                ui.add(
-                                    winui::FluentSlider::new(
-                                        &mut settings.xtc_probability,
-                                        0.0..=1.0,
-                                    )
-                                    .step_by(0.01)
-                                    .show_value(true),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelXtcThreshold, lang));
-                                ui.add(
-                                    winui::FluentSlider::new(
-                                        &mut settings.xtc_threshold,
-                                        0.0..=1.0,
-                                    )
-                                    .step_by(0.01)
-                                    .show_value(true),
-                                );
-                            });
+                        ui.add_space(6.0);
+                        ui.indent("xtc_ind", |ui| {
+                            ui.label(
+                                egui::RichText::new(i18n::t(Key::LabelXtcProbability, lang))
+                                    .size(12.5)
+                                    .color(pal.text_soft),
+                            );
+                            figma_slider_f32(
+                                ui,
+                                ui.id().with("xtc_prob"),
+                                &mut settings.xtc_probability,
+                                0.0..=1.0,
+                                0.01,
+                                220.0,
+                                pal,
+                            );
+                            ui.add_space(6.0);
+                            ui.label(
+                                egui::RichText::new(i18n::t(Key::LabelXtcThreshold, lang))
+                                    .size(12.5)
+                                    .color(pal.text_soft),
+                            );
+                            figma_slider_f32(
+                                ui,
+                                ui.id().with("xtc_thresh"),
+                                &mut settings.xtc_threshold,
+                                0.0..=1.0,
+                                0.01,
+                                220.0,
+                                pal,
+                            );
                         });
                     }
                 },
             );
-            // Typical-P
-            searchable(
+            ui.add_space(8.0);
+
+            enable_slider_row(
                 ui,
-                &[
-                    i18n::t(i18n::Key::CheckboxTypicalP, lang),
-                    i18n::t(i18n::Key::LabelTypicalP, lang),
-                    "--typical-p",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_typical_p, "", accent);
-                        ui.label(i18n::t(i18n::Key::CheckboxTypicalP, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpTypicalP, lang));
-                    });
-                    if settings.enable_typical_p {
-                        ui.indent("typical_p_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelTypicalP, lang));
-                                ui.add(
-                                    winui::FluentSlider::new(&mut settings.typical_p, 0.0..=1.0)
-                                        .step_by(0.01)
-                                        .show_value(true),
-                                );
-                            });
-                        });
-                    }
-                },
+                "typical_p",
+                ext_q,
+                &[i18n::t(Key::CheckboxTypicalP, lang), "--typical"],
+                &mut settings.enable_typical_p,
+                &mut settings.typical_p,
+                Key::CheckboxTypicalP,
+                Key::LabelTypicalP,
+                Some(Key::HelpTypicalP),
+                0.0..=1.0,
+                0.01,
+                pal,
+                lang,
             );
+
             // Mirostat
             searchable(
                 ui,
-                &[
-                    i18n::t(i18n::Key::CheckboxMirostat, lang),
-                    i18n::t(i18n::Key::LabelMirostat, lang),
-                    "--mirostat",
-                ],
-                accent,
+                &[i18n::t(Key::CheckboxMirostat, lang), "--mirostat"],
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_mirostat, "", accent);
-                        ui.label(i18n::t(i18n::Key::CheckboxMirostat, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpMirostat, lang));
-                    });
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("en_mirostat"),
+                        &mut settings.enable_mirostat,
+                        i18n::t(Key::CheckboxMirostat, lang),
+                        Some(i18n::t(Key::HelpMirostat, lang)),
+                        pal,
+                    );
                     if settings.enable_mirostat {
-                        ui.indent("mirostat_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelMirostat, lang));
-                                let m_vals = [0, 1, 2];
-                                let m_labels = [
-                                    i18n::t(i18n::Key::MirostatOff, lang),
-                                    i18n::t(i18n::Key::MirostatV1, lang),
-                                    i18n::t(i18n::Key::MirostatV2, lang),
-                                ];
-                                let mut m_idx = m_vals
-                                    .iter()
-                                    .position(|v| *v == settings.mirostat)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &m_labels, &mut m_idx, accent);
-                                settings.mirostat = m_vals[m_idx];
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelMirostatLr, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.mirostat_lr)
-                                        .range(0.0..=1.0)
-                                        .speed(0.01),
-                                );
-                                ui.small(i18n::default_hint("0.10", lang));
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelMirostatEnt, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.mirostat_ent)
-                                        .range(0.0..=20.0)
-                                        .speed(0.1),
-                                );
-                                ui.small(i18n::default_hint("5.00", lang));
-                            });
+                        ui.add_space(6.0);
+                        ui.indent("miro_ind", |ui| {
+                            let m_opts = [
+                                (0, i18n::t(Key::MirostatOff, lang)),
+                                (1, i18n::t(Key::MirostatV1, lang)),
+                                (2, i18n::t(Key::MirostatV2, lang)),
+                            ];
+                            let chips: Vec<(&str, bool)> = m_opts
+                                .iter()
+                                .map(|&(v, l)| (l, settings.mirostat == v))
+                                .collect();
+                            if let Some(idx) = widgets::figma_chip_group(
+                                ui,
+                                ui.id().with("miro_mode"),
+                                &chips,
+                                pal,
+                            ) {
+                                settings.mirostat = m_opts[idx].0;
+                            }
+                            ui.add_space(6.0);
+                            plain_drag_num(
+                                ui,
+                                "mirostat_lr",
+                                ext_q,
+                                &["--mirostat-lr"],
+                                &mut settings.mirostat_lr,
+                                Key::LabelMirostatLr,
+                                None,
+                                None,
+                                0.0..=1.0,
+                                0.01,
+                                pal,
+                                lang,
+                            );
+                            plain_drag_num(
+                                ui,
+                                "mirostat_ent",
+                                ext_q,
+                                &["--mirostat-ent"],
+                                &mut settings.mirostat_ent,
+                                Key::LabelMirostatEnt,
+                                None,
+                                None,
+                                0.0..=20.0,
+                                0.1,
+                                pal,
+                                lang,
+                            );
                         });
                     }
                 },
             );
-            // 动态温度
+            ui.add_space(8.0);
+
+            // Dynatemp
             searchable(
                 ui,
-                &[
-                    i18n::t(i18n::Key::CheckboxDynatemp, lang),
-                    "--dynatemp-range",
-                ],
-                accent,
+                &[i18n::t(Key::CheckboxDynatemp, lang), "--dynatemp-range"],
+                ext_q,
+                pal,
                 |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_dynatemp, "", accent);
-                        ui.label(i18n::t(i18n::Key::CheckboxDynatemp, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpDynatemp, lang));
-                    });
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("en_dynatemp"),
+                        &mut settings.enable_dynatemp,
+                        i18n::t(Key::CheckboxDynatemp, lang),
+                        Some(i18n::t(Key::HelpDynatemp, lang)),
+                        pal,
+                    );
                     if settings.enable_dynatemp {
-                        ui.indent("dynatemp_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelDynatempRange, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.dynatemp_range)
-                                        .range(0.0..=1.0)
-                                        .speed(0.05),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::LabelDynatempExp, lang));
-                                ui.add(
-                                    egui::DragValue::new(&mut settings.dynatemp_exp)
-                                        .range(0.0..=2.0)
-                                        .speed(0.05),
-                                );
-                                ui.small(i18n::default_hint("1.0", lang));
-                            });
+                        ui.add_space(6.0);
+                        ui.indent("dynatemp_ind", |ui| {
+                            plain_drag_num(
+                                ui,
+                                "dynatemp_range",
+                                ext_q,
+                                &["--dynatemp-range"],
+                                &mut settings.dynatemp_range,
+                                Key::LabelDynatempRange,
+                                None,
+                                None,
+                                0.0..=1.0,
+                                0.05,
+                                pal,
+                                lang,
+                            );
+                            plain_drag_num(
+                                ui,
+                                "dynatemp_exp",
+                                ext_q,
+                                &["--dynatemp-exp"],
+                                &mut settings.dynatemp_exp,
+                                Key::LabelDynatempExp,
+                                None,
+                                None,
+                                0.0..=2.0,
+                                0.05,
+                                pal,
+                                lang,
+                            );
                         });
                     }
                 },
             );
-            // 采样器序列
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::LabelSamplerSeq, lang), "--sampler-seq"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::LabelSamplerSeq, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.sampler_seq));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpSamplerSeq, lang));
-                    });
-                },
-            );
-        },
-    );
+            ui.add_space(8.0);
 
-    // ── 结构化输出 ──
-    widgets::card(
-        ui,
-        i18n::t(i18n::Key::SectionStructuredOutput, lang),
-        accent,
-        |ui| {
-            // JSON Schema
-            searchable(
+            plain_text_row(
                 ui,
-                &[i18n::t(i18n::Key::LabelJsonSchema, lang), "--json-schema"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::LabelJsonSchema, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.json_schema));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpJsonSchema, lang));
-                    });
-                },
-            );
-            // Grammar
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::LabelGrammar, lang), "--grammar"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::LabelGrammar, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.grammar));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpGrammar, lang));
-                    });
-                },
-            );
-            // 语法 / Schema 的文件形式（与内联字段二选一）
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::AdvGrammarFile, lang), "--grammar-file"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvGrammarFile, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.grammar_file));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvGrammarFileHint, lang),
-                        );
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::AdvJsonSchemaFile, lang),
-                    "--json-schema-file",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvJsonSchemaFile, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.json_schema_file));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvJsonSchemaFileHint, lang),
-                        );
-                    });
-                },
+                "sampler_seq",
+                ext_q,
+                &[i18n::t(Key::LabelSamplerSeq, lang), "--sampler-seq"],
+                &mut settings.sampler_seq,
+                Key::LabelSamplerSeq,
+                Some(Key::HelpSamplerSeq),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
         },
     );
+    r.min.y
+}
 
-    // ===== 长上下文缩放（RoPE / YaRN）=====
-    widgets::card(
+fn card_structured_output(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
         ui,
-        i18n::t(i18n::Key::SectionAdvLongContext, lang),
-        accent,
+        i18n::t(Key::SectionStructuredOutput, lang),
+        pal,
+        card_w,
         |ui| {
-            // 启用开关
-            searchable(
+            plain_text_row(
                 ui,
-                &[
-                    i18n::t(i18n::Key::EnableRopeScaling, lang),
-                    "--rope-scaling",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_rope_scaling, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableRopeScaling, lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::HelpEnableRopeScaling, lang),
-                        );
-                    });
-                    if settings.enable_rope_scaling {
-                        ui.indent("rope_scaling_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::AdvRopeScaling, lang));
-                                let vals = ["none", "linear", "yarn"];
-                                let labels = [
-                                    i18n::t(i18n::Key::RopeScalingNone, lang),
-                                    i18n::t(i18n::Key::RopeScalingLinear, lang),
-                                    i18n::t(i18n::Key::RopeScalingYarn, lang),
-                                ];
-                                let mut idx = vals
-                                    .iter()
-                                    .position(|v| *v == settings.rope_scaling)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &labels, &mut idx, accent);
-                                settings.rope_scaling = vals[idx].to_string();
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::AdvRopeScalingHint, lang),
-                                );
-                            });
-                        });
-                    }
-                },
+                "json_schema",
+                ext_q,
+                &[i18n::t(Key::LabelJsonSchema, lang), "--json-schema"],
+                &mut settings.json_schema,
+                Key::LabelJsonSchema,
+                Some(Key::HelpJsonSchema),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
-            searchable(
+            plain_text_row(
                 ui,
-                &[i18n::t(i18n::Key::AdvRopeScale, lang), "--rope-scale"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvRopeScale, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.rope_scale)
-                                .range(0.0..=1000.0)
-                                .speed(0.01),
-                        );
-                        ui.small(i18n::default_hint("1.0", lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvRopeScaleHint, lang));
-                    });
-                },
+                "grammar",
+                ext_q,
+                &[i18n::t(Key::LabelGrammar, lang), "--grammar"],
+                &mut settings.grammar,
+                Key::LabelGrammar,
+                Some(Key::HelpGrammar),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
-            searchable(
+            plain_text_row(
                 ui,
-                &[
-                    i18n::t(i18n::Key::AdvRopeFreqBase, lang),
-                    "--rope-freq-base",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvRopeFreqBase, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.rope_freq_base)
-                                .range(0.0..=1.0e9)
-                                .speed(1000.0),
-                        );
-                        ui.small(i18n::default_hint("0", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvRopeFreqBaseHint, lang),
-                        );
-                    });
-                },
+                "grammar_file",
+                ext_q,
+                &[i18n::t(Key::AdvGrammarFile, lang), "--grammar-file"],
+                &mut settings.grammar_file,
+                Key::AdvGrammarFile,
+                Some(Key::AdvGrammarFileHint),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
-            searchable(
+            plain_text_row(
                 ui,
-                &[
-                    i18n::t(i18n::Key::AdvRopeFreqScale, lang),
-                    "--rope-freq-scale",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvRopeFreqScale, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.rope_freq_scale)
-                                .range(0.0..=1000.0)
-                                .speed(0.01),
-                        );
-                        ui.small(i18n::default_hint("0", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvRopeFreqScaleHint, lang),
-                        );
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::AdvYarnOrigCtx, lang), "--yarn-orig-ctx"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvYarnOrigCtx, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.yarn_orig_ctx)
-                                .range(0..=10_000_000)
-                                .speed(1024),
-                        );
-                        ui.small(i18n::default_hint("0", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvYarnOrigCtxHint, lang),
-                        );
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::AdvYarnExtFactor, lang),
-                    "--yarn-ext-factor",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvYarnExtFactor, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.yarn_ext_factor)
-                                .range(-1.0..=100.0)
-                                .speed(0.01),
-                        );
-                        ui.small(i18n::default_hint("-1", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvYarnExtFactorHint, lang),
-                        );
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::AdvYarnAttnFactor, lang),
-                    "--yarn-attn-factor",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvYarnAttnFactor, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.yarn_attn_factor)
-                                .range(-1.0..=100.0)
-                                .speed(0.01),
-                        );
-                        ui.small(i18n::default_hint("-1", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvYarnAttnFactorHint, lang),
-                        );
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::AdvYarnBetaSlow, lang),
-                    "--yarn-beta-slow",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvYarnBetaSlow, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.yarn_beta_slow)
-                                .range(-1.0..=1000.0)
-                                .speed(0.01),
-                        );
-                        ui.small(i18n::default_hint("-1", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvYarnBetaSlowHint, lang),
-                        );
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[
-                    i18n::t(i18n::Key::AdvYarnBetaFast, lang),
-                    "--yarn-beta-fast",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvYarnBetaFast, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.yarn_beta_fast)
-                                .range(-1.0..=1000.0)
-                                .speed(0.01),
-                        );
-                        ui.small(i18n::default_hint("-1", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvYarnBetaFastHint, lang),
-                        );
-                    });
-                },
+                "json_schema_file",
+                ext_q,
+                &[i18n::t(Key::AdvJsonSchemaFile, lang), "--json-schema-file"],
+                &mut settings.json_schema_file,
+                Key::AdvJsonSchemaFile,
+                Some(Key::AdvJsonSchemaFileHint),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
         },
     );
+    r.min.y
+}
 
-    // ===== 适配器（LoRA / 控制向量）=====
-    widgets::card(
+fn card_long_context(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
         ui,
-        i18n::t(i18n::Key::SectionAdvAdapter, lang),
-        accent,
+        i18n::t(Key::SectionAdvLongContext, lang),
+        pal,
+        card_w,
         |ui| {
-            searchable(
+            enable_chips_str(
                 ui,
+                "rope_scaling",
+                ext_q,
+                &[i18n::t(Key::EnableRopeScaling, lang), i18n::t(Key::AdvRopeScaling, lang), "--rope-scaling"],
+                &mut settings.enable_rope_scaling,
+                &mut settings.rope_scaling,
+                Key::EnableRopeScaling,
+                Key::AdvRopeScaling,
+                Some(Key::HelpEnableRopeScaling),
+                Some(Key::AdvRopeScalingHint),
                 &[
-                    i18n::t(i18n::Key::AdvLoraPath, lang),
-                    "--lora",
-                    "--lora-scaled",
+                    ("none", i18n::t(Key::RopeScalingNone, lang)),
+                    ("linear", i18n::t(Key::RopeScalingLinear, lang)),
+                    ("yarn", i18n::t(Key::RopeScalingYarn, lang)),
                 ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvLoraPath, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.lora_path));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvLoraPathHint, lang));
-                    });
-                },
+                pal,
+                lang,
             );
-            searchable(
+            plain_drag_num(
                 ui,
-                &[i18n::t(i18n::Key::AdvLoraScaled, lang), "--lora-scaled"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvLoraScaled, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.lora_scaled));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvLoraScaledHint, lang));
-                    });
-                },
+                "rope_scale",
+                ext_q,
+                &[i18n::t(Key::AdvRopeScale, lang), "--rope-scale"],
+                &mut settings.rope_scale,
+                Key::AdvRopeScale,
+                Some(Key::AdvRopeScaleHint),
+                None,
+                0.0..=1000.0,
+                0.01,
+                pal,
+                lang,
             );
-            searchable(
+            plain_drag_num(
                 ui,
-                &[
-                    i18n::t(i18n::Key::AdvControlVector, lang),
-                    "--control-vector",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvControlVector, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.control_vector));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvControlVectorHint, lang),
-                        );
-                    });
-                },
+                "rope_freq_base",
+                ext_q,
+                &[i18n::t(Key::AdvRopeFreqBase, lang), "--rope-freq-base"],
+                &mut settings.rope_freq_base,
+                Key::AdvRopeFreqBase,
+                Some(Key::AdvRopeFreqBaseHint),
+                None,
+                0.0..=1.0e9,
+                1000.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "rope_freq_scale",
+                ext_q,
+                &[i18n::t(Key::AdvRopeFreqScale, lang), "--rope-freq-scale"],
+                &mut settings.rope_freq_scale,
+                Key::AdvRopeFreqScale,
+                Some(Key::AdvRopeFreqScaleHint),
+                None,
+                0.0..=1000.0,
+                0.01,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "yarn_orig_ctx",
+                ext_q,
+                &[i18n::t(Key::AdvYarnOrigCtx, lang), "--yarn-orig-ctx"],
+                &mut settings.yarn_orig_ctx,
+                Key::AdvYarnOrigCtx,
+                Some(Key::AdvYarnOrigCtxHint),
+                None,
+                0..=10_000_000,
+                1024.0,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "yarn_ext_factor",
+                ext_q,
+                &[i18n::t(Key::AdvYarnExtFactor, lang), "--yarn-ext-factor"],
+                &mut settings.yarn_ext_factor,
+                Key::AdvYarnExtFactor,
+                Some(Key::AdvYarnExtFactorHint),
+                None,
+                -1.0..=100.0,
+                0.01,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "yarn_attn_factor",
+                ext_q,
+                &[i18n::t(Key::AdvYarnAttnFactor, lang), "--yarn-attn-factor"],
+                &mut settings.yarn_attn_factor,
+                Key::AdvYarnAttnFactor,
+                Some(Key::AdvYarnAttnFactorHint),
+                None,
+                -1.0..=100.0,
+                0.01,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "yarn_beta_slow",
+                ext_q,
+                &[i18n::t(Key::AdvYarnBetaSlow, lang), "--yarn-beta-slow"],
+                &mut settings.yarn_beta_slow,
+                Key::AdvYarnBetaSlow,
+                Some(Key::AdvYarnBetaSlowHint),
+                None,
+                -1.0..=1000.0,
+                0.01,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "yarn_beta_fast",
+                ext_q,
+                &[i18n::t(Key::AdvYarnBetaFast, lang), "--yarn-beta-fast"],
+                &mut settings.yarn_beta_fast,
+                Key::AdvYarnBetaFast,
+                Some(Key::AdvYarnBetaFastHint),
+                None,
+                -1.0..=1000.0,
+                0.01,
+                pal,
+                lang,
             );
         },
     );
+    r.min.y
+}
 
-    // ===== 服务与运行 =====
-    widgets::card(
+fn card_adapter(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
         ui,
-        i18n::t(i18n::Key::SectionAdvRuntime, lang),
-        accent,
+        i18n::t(Key::SectionAdvAdapter, lang),
+        pal,
+        card_w,
         |ui| {
-            searchable(
+            plain_text_row(
                 ui,
-                &[
-                    i18n::t(i18n::Key::AdvSlotSavePath, lang),
-                    "--slot-save-path",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvSlotSavePath, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.slot_save_path));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvSlotSavePathHint, lang),
-                        );
-                    });
-                },
+                "lora_path",
+                ext_q,
+                &[i18n::t(Key::AdvLoraPath, lang), "--lora"],
+                &mut settings.lora_path,
+                Key::AdvLoraPath,
+                Some(Key::AdvLoraPathHint),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
-            searchable(
+            plain_text_row(
                 ui,
-                &[
-                    i18n::t(i18n::Key::AdvSleepIdle, lang),
-                    "--sleep-idle-seconds",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvSleepIdle, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.sleep_idle_seconds)
-                                .range(-1..=604800)
-                                .speed(30),
-                        );
-                        ui.small(i18n::default_hint("-1", lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvSleepIdleHint, lang));
-                    });
-                },
+                "lora_scaled",
+                ext_q,
+                &[i18n::t(Key::AdvLoraScaled, lang), "--lora-scaled"],
+                &mut settings.lora_scaled,
+                Key::AdvLoraScaled,
+                Some(Key::AdvLoraScaledHint),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
-            searchable(
+            plain_text_row(
                 ui,
-                &[i18n::t(i18n::Key::AdvThreadsHttp, lang), "--threads-http"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvThreadsHttp, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.threads_http)
-                                .range(-1..=256)
-                                .speed(1),
-                        );
-                        ui.small(i18n::default_hint("-1", lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvThreadsHttpHint, lang),
-                        );
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::AdvMetrics, lang), "--metrics"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.metrics_enabled, "", accent);
-                        ui.label(i18n::t(i18n::Key::AdvMetrics, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvMetricsHint, lang));
-                    });
-                },
-            );
-            // --log-jsonl：JSON Lines 结构化日志
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::AdvMetrics, lang), "--metrics"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.metrics_enabled, "", accent);
-                        ui.label(i18n::t(i18n::Key::AdvMetrics, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvMetricsHint, lang));
-                    });
-                },
-            );
-            // --log-jsonl：JSON Lines 结构化日志
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::AdvLogJsonl, lang), "--log-jsonl"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.log_jsonl, "", accent);
-                        ui.label(i18n::t(i18n::Key::AdvLogJsonl, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvLogJsonlHint, lang));
-                    });
-                },
+                "control_vector",
+                ext_q,
+                &[i18n::t(Key::AdvControlVector, lang), "--control-vector"],
+                &mut settings.control_vector,
+                Key::AdvControlVector,
+                Some(Key::AdvControlVectorHint),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
         },
     );
+    r.min.y
+}
 
-    // ===== 高级加载与性能 =====
-    widgets::card(
+fn card_runtime(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
         ui,
-        i18n::t(i18n::Key::SectionAdvLoading, lang),
-        accent,
+        i18n::t(Key::SectionAdvRuntime, lang),
+        pal,
+        card_w,
         |ui| {
-            searchable(
+            plain_text_row(
                 ui,
-                &[i18n::t(i18n::Key::AdvCheckTensors, lang), "--check-tensors"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.check_tensors, "", accent);
-                        ui.label(i18n::t(i18n::Key::AdvCheckTensors, lang));
-                        helper::help_button_inline(
-                            ui,
-                            i18n::t(i18n::Key::AdvCheckTensorsHint, lang),
-                        );
-                    });
-                },
+                "slot_save_path",
+                ext_q,
+                &[i18n::t(Key::AdvSlotSavePath, lang), "--slot-save-path"],
+                &mut settings.slot_save_path,
+                Key::AdvSlotSavePath,
+                Some(Key::AdvSlotSavePathHint),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
-            // --shard：额外 GGUF 分片（逗号分隔）
-            searchable(
+            plain_drag_num(
                 ui,
-                &[i18n::t(i18n::Key::LabelShard, lang), "--shard"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::LabelShard, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.shard));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::HelpShard, lang));
-                    });
-                },
+                "sleep_idle_seconds",
+                ext_q,
+                &[i18n::t(Key::AdvSleepIdle, lang), "--sleep-idle-seconds"],
+                &mut settings.sleep_idle_seconds,
+                Key::AdvSleepIdle,
+                Some(Key::AdvSleepIdleHint),
+                None,
+                -1..=604800,
+                30.0,
+                pal,
+                lang,
             );
-            searchable(
+            plain_drag_num(
                 ui,
-                &[
-                    i18n::t(i18n::Key::EnableWarmup, lang),
-                    "--warmup",
-                    "--no-warmup",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_warmup, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableWarmup, lang));
-                        helper::help_button_inline(
-                            ui,
-                            &i18n::arg_hint("--warmup / --no-warmup", lang),
-                        );
-                    });
-                    if settings.enable_warmup {
-                        ui.indent("warmup_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                widgets::toggle(ui, &mut settings.warmup_enabled, "", accent);
-                                ui.label(i18n::t(i18n::Key::AdvWarmup, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::AdvWarmupHint, lang),
-                                );
-                            });
-                        });
-                    }
-                },
+                "threads_http",
+                ext_q,
+                &[i18n::t(Key::AdvThreadsHttp, lang), "--threads-http"],
+                &mut settings.threads_http,
+                Key::AdvThreadsHttp,
+                Some(Key::AdvThreadsHttpHint),
+                None,
+                -1..=256,
+                1.0,
+                pal,
+                lang,
             );
-            searchable(
+            plain_toggle(
                 ui,
-                &[
-                    i18n::t(i18n::Key::EnableContBatching, lang),
-                    "--cont-batching",
-                    "--no-cont-batching",
-                ],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_cont_batching, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnableContBatching, lang));
-                        helper::help_button_inline(
-                            ui,
-                            &i18n::arg_hint("--cont-batching / --no-cont-batching", lang),
-                        );
-                    });
-                    if settings.enable_cont_batching {
-                        ui.indent("cont_batching_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                widgets::toggle(ui, &mut settings.cont_batching, "", accent);
-                                ui.label(i18n::t(i18n::Key::AdvContBatching, lang));
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::AdvContBatchingHint, lang),
-                                );
-                            });
-                        });
-                    }
-                },
+                "metrics_enabled",
+                ext_q,
+                &[i18n::t(Key::AdvMetrics, lang), "--metrics"],
+                &mut settings.metrics_enabled,
+                Key::AdvMetrics,
+                Some(Key::AdvMetricsHint),
+                None,
+                pal,
+                lang,
             );
-            searchable(
+            plain_toggle(
                 ui,
-                &[i18n::t(i18n::Key::AdvOverrideKv, lang), "--override-kv"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvOverrideKv, lang));
-                        ui.add(winui::FluentTextEdit::new(&mut settings.override_kv));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvOverrideKvHint, lang));
-                    });
-                },
-            );
-            searchable(
-                ui,
-                &[i18n::t(i18n::Key::AdvPrio, lang), "--prio"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(i18n::t(i18n::Key::AdvPrio, lang));
-                        ui.add(
-                            egui::DragValue::new(&mut settings.prio)
-                                .range(-1..=3)
-                                .speed(1),
-                        );
-                        ui.small(i18n::default_hint("0", lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvPrioHint, lang));
-                    });
-                },
+                "log_jsonl",
+                ext_q,
+                &[i18n::t(Key::AdvLogJsonl, lang), "--log-jsonl"],
+                &mut settings.log_jsonl,
+                Key::AdvLogJsonl,
+                Some(Key::AdvLogJsonlHint),
+                None,
+                pal,
+                lang,
             );
         },
     );
+    r.min.y
+}
 
-    // ===== 嵌入与重排 =====
-    widgets::card(
+fn card_loading(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+    inner_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
         ui,
-        i18n::t(i18n::Key::SectionAdvEmbedding, lang),
-        accent,
+        i18n::t(Key::SectionAdvLoading, lang),
+        pal,
+        card_w,
         |ui| {
-            searchable(
+            plain_toggle(
                 ui,
-                &[i18n::t(i18n::Key::AdvEmbeddings, lang), "--embeddings"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.embeddings_enabled, "", accent);
-                        ui.label(i18n::t(i18n::Key::AdvEmbeddings, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvEmbeddingsHint, lang));
-                    });
-                },
+                "check_tensors",
+                ext_q,
+                &[i18n::t(Key::AdvCheckTensors, lang), "--check-tensors"],
+                &mut settings.check_tensors,
+                Key::AdvCheckTensors,
+                Some(Key::AdvCheckTensorsHint),
+                None,
+                pal,
+                lang,
             );
-            searchable(
+            plain_text_row(
                 ui,
-                &[i18n::t(i18n::Key::EnablePooling, lang), "--pooling"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.enable_pooling, "", accent);
-                        ui.label(i18n::t(i18n::Key::EnablePooling, lang));
-                        helper::help_button_inline(ui, &i18n::arg_hint("--pooling", lang));
-                    });
-                    if settings.enable_pooling {
-                        ui.indent("pooling_opt", |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(i18n::t(i18n::Key::AdvPooling, lang));
-                                let vals = ["none", "mean", "cls", "last", "rank"];
-                                let labels = [
-                                    i18n::t(i18n::Key::PoolingNone, lang),
-                                    i18n::t(i18n::Key::PoolingMean, lang),
-                                    i18n::t(i18n::Key::PoolingCls, lang),
-                                    i18n::t(i18n::Key::PoolingLast, lang),
-                                    i18n::t(i18n::Key::PoolingRank, lang),
-                                ];
-                                let mut idx = vals
-                                    .iter()
-                                    .position(|v| *v == settings.pooling)
-                                    .unwrap_or(0);
-                                widgets::segmented(ui, &labels, &mut idx, accent);
-                                settings.pooling = vals[idx].to_string();
-                                helper::help_button_inline(
-                                    ui,
-                                    i18n::t(i18n::Key::AdvPoolingHint, lang),
-                                );
-                            });
-                        });
-                    }
-                },
+                "shard",
+                ext_q,
+                &[i18n::t(Key::LabelShard, lang), "--shard"],
+                &mut settings.shard,
+                Key::LabelShard,
+                Some(Key::HelpShard),
+                None,
+                inner_w,
+                pal,
+                lang,
             );
-            searchable(
+            enable_bool_sub(
                 ui,
-                &[i18n::t(i18n::Key::AdvRerank, lang), "--rerank"],
-                accent,
-                |ui| {
-                    ui.horizontal(|ui| {
-                        widgets::toggle(ui, &mut settings.rerank_enabled, "", accent);
-                        ui.label(i18n::t(i18n::Key::AdvRerank, lang));
-                        helper::help_button_inline(ui, i18n::t(i18n::Key::AdvRerankHint, lang));
-                    });
-                },
+                "warmup",
+                ext_q,
+                &[i18n::t(Key::EnableWarmup, lang), i18n::t(Key::AdvWarmup, lang), "--no-warmup"],
+                &mut settings.enable_warmup,
+                &mut settings.warmup_enabled,
+                Key::EnableWarmup,
+                Key::AdvWarmup,
+                Some(Key::AdvWarmupHint),
+                None,
+                pal,
+                lang,
+            );
+            enable_bool_sub(
+                ui,
+                "cont_batching",
+                ext_q,
+                &[i18n::t(Key::EnableContBatching, lang), i18n::t(Key::AdvContBatching, lang), "--cont-batching"],
+                &mut settings.enable_cont_batching,
+                &mut settings.cont_batching,
+                Key::EnableContBatching,
+                Key::AdvContBatching,
+                Some(Key::AdvContBatchingHint),
+                None,
+                pal,
+                lang,
+            );
+            plain_text_row(
+                ui,
+                "override_kv",
+                ext_q,
+                &[i18n::t(Key::AdvOverrideKv, lang), "--override-kv"],
+                &mut settings.override_kv,
+                Key::AdvOverrideKv,
+                Some(Key::AdvOverrideKvHint),
+                None,
+                inner_w,
+                pal,
+                lang,
+            );
+            plain_drag_num(
+                ui,
+                "prio",
+                ext_q,
+                &[i18n::t(Key::AdvPrio, lang), "--prio"],
+                &mut settings.prio,
+                Key::AdvPrio,
+                Some(Key::AdvPrioHint),
+                None,
+                -1..=3,
+                1.0,
+                pal,
+                lang,
             );
         },
     );
-    // 底部留 2px，与预设/日志面板的底部边距约定一致
-    ui.add_space(2.0);
+    r.min.y
+}
+
+fn card_embedding(
+    ui: &mut egui::Ui,
+    settings: &mut AppSettings,
+    lang: &Language,
+    ext_q: &str,
+    pal: &Palette,
+    card_w: f32,
+) -> f32 {
+    let (r, _) = widgets::figma_card(
+        ui,
+        i18n::t(Key::SectionAdvEmbedding, lang),
+        pal,
+        card_w,
+        |ui| {
+            plain_toggle(
+                ui,
+                "embeddings_enabled",
+                ext_q,
+                &[i18n::t(Key::AdvEmbeddings, lang), "--embeddings"],
+                &mut settings.embeddings_enabled,
+                Key::AdvEmbeddings,
+                Some(Key::AdvEmbeddingsHint),
+                None,
+                pal,
+                lang,
+            );
+            enable_chips_str(
+                ui,
+                "pooling",
+                ext_q,
+                &[i18n::t(Key::EnablePooling, lang), i18n::t(Key::AdvPooling, lang), "--pooling"],
+                &mut settings.enable_pooling,
+                &mut settings.pooling,
+                Key::EnablePooling,
+                Key::AdvPooling,
+                Some(Key::AdvPoolingHint),
+                None,
+                &[
+                    ("none", i18n::t(Key::PoolingNone, lang)),
+                    ("mean", i18n::t(Key::PoolingMean, lang)),
+                    ("cls", i18n::t(Key::PoolingCls, lang)),
+                    ("last", i18n::t(Key::PoolingLast, lang)),
+                    ("rank", i18n::t(Key::PoolingRank, lang)),
+                ],
+                pal,
+                lang,
+            );
+            plain_toggle(
+                ui,
+                "rerank_enabled",
+                ext_q,
+                &[i18n::t(Key::AdvRerank, lang), "--rerank"],
+                &mut settings.rerank_enabled,
+                Key::AdvRerank,
+                Some(Key::AdvRerankHint),
+                None,
+                pal,
+                lang,
+            );
+        },
+    );
+    r.min.y
 }

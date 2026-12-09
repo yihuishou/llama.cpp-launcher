@@ -1404,6 +1404,10 @@ pub struct Preset {
     #[serde(default)]
     pub mcp_server_states: std::collections::BTreeMap<String, bool>, // 每个 MCP server 的启用状态（按名称）
 
+    // 预设颜色徽标（十六进制，如 #E6324B；空 = 使用默认主题色轮播）
+    #[serde(default)]
+    pub color: String,
+
     // 外部引入标记（通过分享码导入的预设 = true；用于列表显示"引入"标签
     // 与"配置"按钮；配置完成后保留标记，配置内容可随时再改。不进分享码）
     #[serde(default)]
@@ -1667,6 +1671,7 @@ impl Default for Preset {
             rocm_gpu_target: default_rocm_gpu_target(),
             mcp_enabled: false,
             mcp_server_states: std::collections::BTreeMap::new(),
+            color: String::new(),
             imported: false,
             imported_decl: None,
         }
@@ -1674,6 +1679,21 @@ impl Default for Preset {
 }
 
 impl Preset {
+    /// 生成适合跨设备分享/参数导出的脱敏副本：
+    /// 保留全部推理/服务/KVMem/多模态/采样/MCP 开关等可迁移配置（及色标），
+    /// 仅剥离本机绑定的模型文件路径与本地导入元信息。
+    pub fn sanitized_for_share(&self) -> Self {
+        let mut p = self.clone();
+        p.name.clear();
+        p.model_path = PathBuf::new();
+        p.mmproj_path = PathBuf::new();
+        p.dflash_path = PathBuf::new();
+        p.model_dir = PathBuf::new();
+        p.imported = false;
+        p.imported_decl = None;
+        p
+    }
+
     /// 从当前 AppSettings 创建预设快照
     pub fn from_settings(settings: &AppSettings, name: String) -> Self {
         Self {
@@ -1926,6 +1946,7 @@ impl Preset {
             rocm_gpu_target: settings.rocm_gpu_target.clone(),
             mcp_enabled: settings.mcp_enabled,
             mcp_server_states: settings.mcp_server_states.clone(),
+            color: String::new(),
             imported: false, // 新保存的预设非外部引入
             imported_decl: None,
         }
@@ -2190,6 +2211,91 @@ impl Preset {
         settings.mcp_enabled = self.mcp_enabled;
         settings.mcp_server_states = self.mcp_server_states;
     }
+
+    /// 按模块/子项粒度从另一预设拷贝配置（供 3.0 预设卡片复制/粘贴按钮使用）
+    pub fn copy_scope_from(&mut self, src: &Preset, scope: PresetCopyScope) {
+        match scope {
+            PresetCopyScope::ServiceAll => {
+                self.copy_scope_from(src, PresetCopyScope::Server);
+                self.copy_scope_from(src, PresetCopyScope::Rpc);
+            }
+            PresetCopyScope::ModelAll => {
+                self.copy_scope_from(src, PresetCopyScope::Model);
+                self.copy_scope_from(src, PresetCopyScope::Params);
+                self.copy_scope_from(src, PresetCopyScope::Mcp);
+            }
+            PresetCopyScope::Server => {
+                self.host = src.host.clone();
+                self.port = src.port;
+                self.parallel_slots = src.parallel_slots;
+                self.alias = src.alias.clone();
+                self.verbose = src.verbose;
+                self.offline_mode = src.offline_mode;
+                self.rpc_mode = src.rpc_mode;
+                self.rpc_endpoints = src.rpc_endpoints.clone();
+                self.web_ui_enabled = src.web_ui_enabled;
+                self.static_path = src.static_path.clone();
+                self.enable_log_timestamps = src.enable_log_timestamps;
+                self.log_timestamps = src.log_timestamps;
+                self.log_verbosity = src.log_verbosity;
+                self.enable_session_timeout = src.enable_session_timeout;
+                self.session_timeout = src.session_timeout;
+                self.rocm_gpu_target = src.rocm_gpu_target.clone();
+                self.api_key = src.api_key.clone();
+                self.api_prefix = src.api_prefix.clone();
+                self.api_key_file = src.api_key_file.clone();
+                self.cors_origins = src.cors_origins.clone();
+                self.ssl_cert_file = src.ssl_cert_file.clone();
+                self.ssl_key_file = src.ssl_key_file.clone();
+                self.reuse_port = src.reuse_port;
+            }
+            PresetCopyScope::Rpc => {
+                self.rpc_threads = src.rpc_threads;
+                self.rpc_device = src.rpc_device.clone();
+                self.rpc_cache = src.rpc_cache;
+            }
+            PresetCopyScope::Model => {
+                self.model_dir = src.model_dir.clone();
+                self.model_path = src.model_path.clone();
+                self.mmproj_path = src.mmproj_path.clone();
+                self.dflash_path = src.dflash_path.clone();
+            }
+            PresetCopyScope::Mcp => {
+                self.mcp_enabled = src.mcp_enabled;
+                self.mcp_server_states = src.mcp_server_states.clone();
+            }
+            PresetCopyScope::Params => {
+                // 复制源预设除 name/color/imported/Service/Model/Mcp 外的全量推理参数：
+                // 先快照我方其余区块，整体覆盖后再恢复我方其余区块，确保 200+ 参数永不遗漏。
+                let saved = self.clone();
+                let color = self.color.clone();
+                let name = self.name.clone();
+                let imported = self.imported;
+                let imported_decl = self.imported_decl.clone();
+                *self = src.clone();
+                self.name = name;
+                self.color = color;
+                self.imported = imported;
+                self.imported_decl = imported_decl;
+                self.copy_scope_from(&saved, PresetCopyScope::Server);
+                self.copy_scope_from(&saved, PresetCopyScope::Rpc);
+                self.copy_scope_from(&saved, PresetCopyScope::Model);
+                self.copy_scope_from(&saved, PresetCopyScope::Mcp);
+            }
+        }
+    }
+}
+
+/// 预设卡分项复制/粘贴范围
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PresetCopyScope {
+    ServiceAll,
+    Server,
+    Rpc,
+    ModelAll,
+    Model,
+    Params,
+    Mcp,
 }
 
 /// 最大上下文计算 Promise 的包装器（运行时缓存，不序列化）
@@ -2941,8 +3047,8 @@ pub struct AppSettings {
     /// 系统服务面板选中的预设名称
     #[serde(default)]
     pub system_service_selected_preset: String,
-    /// 是否显示服务详情弹窗
-    #[serde(default)]
+    /// 是否显示服务详情弹窗（临时 UI 状态，不序列化）
+    #[serde(skip, default)]
     pub show_system_service_details: bool,
 
     // ── llama.cpp 编译配置 ──
@@ -3030,6 +3136,17 @@ pub struct AppSettings {
     /// 产物对应 commit/版本
     #[serde(default)]
     pub build_artifact_revision: String,
+
+    /// 3.0 默认启动主界面（"launch" | "server"）
+    #[serde(default = "default_start_view")]
+    pub default_start_view: String,
+    /// 跳过在线下载/更新 5 秒安全警告弹窗
+    #[serde(default)]
+    pub skip_download_warning: bool,
+}
+
+fn default_start_view() -> String {
+    "server".to_string()
 }
 
 impl Default for AppSettings {
@@ -3358,6 +3475,8 @@ impl Default for AppSettings {
             build_artifacts: Vec::new(),
             build_artifact_backends: Vec::new(),
             build_artifact_revision: String::new(),
+            default_start_view: default_start_view(),
+            skip_download_warning: false,
         }
     }
 }

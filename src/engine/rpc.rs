@@ -33,6 +33,7 @@ pub enum RpcConnection {
 struct RpcInner {
     child: Option<Child>,
     logs: VecDeque<LogEntry>,
+    log_revision: u64,
 }
 
 pub struct RpcManager {
@@ -57,6 +58,7 @@ impl RpcManager {
             inner: Arc::new(Mutex::new(RpcInner {
                 child: None,
                 logs: VecDeque::new(),
+                log_revision: 0,
             })),
             launch_command: None,
             _threads: Vec::new(),
@@ -82,9 +84,55 @@ impl RpcManager {
         inner.logs.iter().cloned().collect()
     }
 
+    /// 仅当日志版本号变化时克隆返回全部日志（避免静态帧重复克隆日志）
+    pub fn logs_if_changed(&self, last_rev: &mut u64) -> Option<Vec<LogEntry>> {
+        let inner = self.inner.lock().unwrap();
+        if inner.log_revision == *last_rev {
+            return None;
+        }
+        *last_rev = inner.log_revision;
+        Some(inner.logs.iter().cloned().collect())
+    }
+
     /// 清空 RPC 日志（与 ServerManager::clear_logs 语义一致，不含 progress——RPC 无此状态）
     pub fn clear_logs(&mut self) {
-        self.inner.lock().unwrap().logs.clear();
+        let mut inner = self.inner.lock().unwrap();
+        inner.logs.clear();
+        inner.log_revision = inner.log_revision.wrapping_add(1);
+    }
+
+    fn spawn_stream_reader<R: std::io::Read + Send + 'static>(
+        inner_arc: Arc<Mutex<RpcInner>>,
+        stream: Option<R>,
+    ) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            let Some(stream) = stream else {
+                return;
+            };
+            let reader = BufReader::new(stream);
+            for line in reader.lines() {
+                match line {
+                    Ok(l) => {
+                        let level = ServerManager::detect_log_level(&l).unwrap_or_else(|| {
+                            if l.contains("WARN") || l.contains("warn") {
+                                LogLevel::Warn
+                            } else if l.contains("ERROR") || l.contains("error") {
+                                LogLevel::Error
+                            } else {
+                                LogLevel::Info
+                            }
+                        });
+                        let mut inner = inner_arc.lock().unwrap();
+                        if inner.logs.len() >= crate::engine::server::MAX_LOG_LINES {
+                            inner.logs.pop_front();
+                        }
+                        inner.logs.push_back(LogEntry { text: l, level });
+                        inner.log_revision = inner.log_revision.wrapping_add(1);
+                    }
+                    Err(_) => break,
+                }
+            }
+        })
     }
 
     pub fn status_text(&self, lang: &i18n::Language) -> String {
@@ -196,97 +244,20 @@ impl RpcManager {
         };
 
         match cmd.spawn() {
-            Ok(child) => {
+            Ok(mut child) => {
+                let stdout = child.stdout.take();
+                let stderr = child.stderr.take();
                 {
                     let mut inner = self.inner.lock().unwrap();
                     inner.child = Some(child);
                 }
                 self.launch_command = Some(cmd_line);
-
-                // 启动成功后更新连接状态
                 self.connection = RpcConnection::Connected;
 
-                let inner_clone = Arc::clone(&self.inner);
-                let stdout_thread = thread::spawn(move || {
-                    let stdout = {
-                        let mut inner = inner_clone.lock().unwrap();
-                        if let Some(ref mut child) = inner.child {
-                            child.stdout.take()
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(stdout) = stdout {
-                        let reader = BufReader::new(stdout);
-                        for line in reader.lines() {
-                            match line {
-                                Ok(l) => {
-                                    // 等级判定与 server 日志一致（时间戳规则不命中则回退关键字）
-                                    let level =
-                                        ServerManager::detect_log_level(&l).unwrap_or_else(|| {
-                                            if l.contains("WARN") || l.contains("warn") {
-                                                LogLevel::Warn
-                                            } else if l.contains("ERROR") || l.contains("error") {
-                                                LogLevel::Error
-                                            } else {
-                                                LogLevel::Info
-                                            }
-                                        });
-                                    let mut inner = inner_clone.lock().unwrap();
-                                    // 超过上限时丢弃最旧的一行（与 server 日志一致）
-                                    if inner.logs.len() >= crate::engine::server::MAX_LOG_LINES {
-                                        inner.logs.pop_front();
-                                    }
-                                    inner.logs.push_back(LogEntry { text: l, level });
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                    }
-                });
-
-                let inner_clone2 = Arc::clone(&self.inner);
-                let stderr_thread = thread::spawn(move || {
-                    // 与 stdout_thread 完全相同结构，仅 child.stderr.take() / stderr 变量名
-                    let stderr = {
-                        let mut inner = inner_clone2.lock().unwrap();
-                        if let Some(ref mut child) = inner.child {
-                            child.stderr.take()
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(stderr) = stderr {
-                        let reader = BufReader::new(stderr);
-                        for line in reader.lines() {
-                            match line {
-                                Ok(l) => {
-                                    // 等级判定与 server 日志一致（时间戳规则不命中则回退关键字）
-                                    let level =
-                                        ServerManager::detect_log_level(&l).unwrap_or_else(|| {
-                                            if l.contains("WARN") || l.contains("warn") {
-                                                LogLevel::Warn
-                                            } else if l.contains("ERROR") || l.contains("error") {
-                                                LogLevel::Error
-                                            } else {
-                                                LogLevel::Info
-                                            }
-                                        });
-                                    let mut inner = inner_clone2.lock().unwrap();
-                                    // 超过上限时丢弃最旧的一行（与 server 日志一致）
-                                    if inner.logs.len() >= crate::engine::server::MAX_LOG_LINES {
-                                        inner.logs.pop_front();
-                                    }
-                                    inner.logs.push_back(LogEntry { text: l, level });
-                                }
-                                Err(_) => break,
-                            }
-                        }
-                    }
-                });
-
-                self._threads.push(stdout_thread);
-                self._threads.push(stderr_thread);
+                self._threads
+                    .push(Self::spawn_stream_reader(Arc::clone(&self.inner), stdout));
+                self._threads
+                    .push(Self::spawn_stream_reader(Arc::clone(&self.inner), stderr));
             }
             Err(e) => {
                 self.state = RpcState::Error(ErrorInfo::WithDetail(
@@ -315,6 +286,7 @@ impl RpcManager {
     /// 检查 ggml-rpc-server 进程状态
     pub fn poll(&mut self) {
         let mut inner = self.inner.lock().unwrap();
+        let mut exited = false;
         if let Some(ref mut child) = inner.child {
             if let Ok(Some(status)) = child.try_wait() {
                 if status.success() {
@@ -324,12 +296,16 @@ impl RpcManager {
                         i18n::Key::StatusRpcCrashed,
                         format!("{:?}", status.code()),
                     ));
-                    self.launch_command = None;
                 }
+                inner.child = None;
                 self.connection = RpcConnection::Disconnected;
+                exited = true;
             }
         }
         drop(inner);
+        if exited {
+            self.launch_command = None;
+        }
 
         if matches!(self.state, RpcState::Starting) {
             self.state = RpcState::Running;
@@ -340,5 +316,29 @@ impl RpcManager {
 impl Drop for RpcManager {
     fn drop(&mut self) {
         self.stop();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rpc_start_rejects_empty_and_port_conflict() {
+        let mut rpc = RpcManager::new();
+        let mut s = AppSettings::default();
+        s.rpc_server_path = std::path::PathBuf::new();
+        rpc.start(&s);
+        assert!(matches!(rpc.state(), RpcState::Error(_)));
+
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        s.rpc_server_path = tmp.path().to_path_buf();
+        s.port = 8080;
+        s.rpc_port = 8080;
+        rpc.start(&s);
+        assert!(matches!(
+            rpc.state(),
+            RpcState::Error(ErrorInfo::Key(i18n::Key::ErrPortConflict))
+        ));
     }
 }
