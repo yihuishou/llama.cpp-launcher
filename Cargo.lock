@@ -2338,7 +2338,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "llama_cpp_launcher"
-version = "0.2.2"
+version = "0.2.3"
 dependencies = [
  "arboard",
  "chrono",
