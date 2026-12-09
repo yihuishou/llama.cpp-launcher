@@ -385,7 +385,6 @@ impl eframe::App for LlamaLauncherApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let now = ctx.input(|i| i.time);
         let pal = Palette::from_config(self.settings.dark_mode, &self.settings.accent_color);
         let telemetry_snap = self.telemetry.snapshot();
 
@@ -395,31 +394,41 @@ impl eframe::App for LlamaLauncherApp {
                 let full = ui.max_rect();
                 ui.set_clip_rect(full);
                 let h = full.height();
-                const TRANSITION_SECS: f64 = 0.42;
+                const TRANSITION_SECS: f32 = 0.64;
 
-                let elapsed = (now - self.shell.transition_started_at).max(0.0);
-                let raw_p = (elapsed / TRANSITION_SECS).clamp(0.0, 1.0) as f32;
-                let eased = CubicBezier::EASE.eval(raw_p);
+                if self.shell.transition_kind != TransitionKind::None {
+                    if !self.shell.transition_warmed {
+                        // 首帧先按进度 0 预热双屏布局与字形缓存，避免冷布局耗时导致动画起跳丢帧
+                        self.shell.transition_warmed = true;
+                        self.shell.transition_progress = 0.0;
+                    } else {
+                        let dt = ctx.input(|i| i.unstable_dt).clamp(1.0 / 240.0, 1.0 / 24.0);
+                        self.shell.transition_progress =
+                            (self.shell.transition_progress + dt / TRANSITION_SECS).min(1.0);
+                    }
+                }
+                let raw_p = self.shell.transition_progress.clamp(0.0, 1.0);
+                let eased = CubicBezier::SHEET.eval(raw_p);
 
                 let transitioning =
                     self.shell.transition_kind != TransitionKind::None && raw_p < 1.0;
 
                 if transitioning {
-                    ctx.request_repaint();
                     let kind = self.shell.transition_kind;
                     match kind {
                         TransitionKind::EnterLaunchFromBottom => {
-                            let mut wb_ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
+                            let wb_rect = full.translate(egui::vec2(0.0, 18.0 * eased));
+                            let mut wb_ui = ui.new_child(egui::UiBuilder::new().max_rect(wb_rect));
                             wb_ui.set_clip_rect(full);
                             self.render_workbench_panel(&mut wb_ui, &pal, &telemetry_snap);
                             ui.painter().rect_filled(
                                 full,
-                                egui::CornerRadius::same(16),
+                                egui::CornerRadius::ZERO,
                                 egui::Color32::from_rgba_unmultiplied(
                                     10,
                                     10,
                                     12,
-                                    (eased * 130.0) as u8,
+                                    (eased * 135.0) as u8,
                                 ),
                             );
 
@@ -440,9 +449,20 @@ impl eframe::App for LlamaLauncherApp {
                             );
                         }
                         TransitionKind::ExitLaunchToSetupDown => {
-                            let mut wb_ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
+                            let wb_rect = full.translate(egui::vec2(0.0, -16.0 * (1.0 - eased)));
+                            let mut wb_ui = ui.new_child(egui::UiBuilder::new().max_rect(wb_rect));
                             wb_ui.set_clip_rect(full);
                             self.render_workbench_panel(&mut wb_ui, &pal, &telemetry_snap);
+                            ui.painter().rect_filled(
+                                full,
+                                egui::CornerRadius::ZERO,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    10,
+                                    10,
+                                    12,
+                                    ((1.0 - eased) * 120.0) as u8,
+                                ),
+                            );
 
                             let launch_rect = full.translate(egui::vec2(0.0, eased * h));
                             let mut l_ui =
@@ -461,12 +481,7 @@ impl eframe::App for LlamaLauncherApp {
                             );
                         }
                         TransitionKind::ExitLaunchToLogsUp => {
-                            let wb_rect = full.translate(egui::vec2(0.0, (1.0 - eased) * h));
-                            let mut wb_ui = ui.new_child(egui::UiBuilder::new().max_rect(wb_rect));
-                            wb_ui.set_clip_rect(full);
-                            self.render_workbench_panel(&mut wb_ui, &pal, &telemetry_snap);
-
-                            let l_rect = full.translate(egui::vec2(0.0, -eased * h));
+                            let l_rect = full.translate(egui::vec2(0.0, -eased * h * 0.55));
                             let mut l_ui = ui.new_child(egui::UiBuilder::new().max_rect(l_rect));
                             l_ui.set_clip_rect(full);
                             draw_launch_screen(
@@ -480,11 +495,28 @@ impl eframe::App for LlamaLauncherApp {
                                 &mut self.icons,
                                 &mut open_web_client_url,
                             );
+                            ui.painter().rect_filled(
+                                full,
+                                egui::CornerRadius::ZERO,
+                                egui::Color32::from_rgba_unmultiplied(
+                                    10,
+                                    10,
+                                    12,
+                                    (eased * 90.0) as u8,
+                                ),
+                            );
+
+                            let wb_rect = full.translate(egui::vec2(0.0, (1.0 - eased) * h));
+                            let mut wb_ui = ui.new_child(egui::UiBuilder::new().max_rect(wb_rect));
+                            wb_ui.set_clip_rect(full);
+                            self.render_workbench_panel(&mut wb_ui, &pal, &telemetry_snap);
                         }
                         TransitionKind::None => {}
                     }
                 } else {
                     self.shell.transition_kind = TransitionKind::None;
+                    self.shell.transition_progress = 0.0;
+                    self.shell.transition_warmed = false;
                     match self.shell.screen {
                         ScreenMode::Launch => draw_launch_screen(
                             ui,
@@ -501,6 +533,11 @@ impl eframe::App for LlamaLauncherApp {
                             self.render_workbench_panel(ui, &pal, &telemetry_snap);
                         }
                     }
+                }
+
+                // 若本帧内刚刚触发过渡动画，立即请求下一帧避免工作台 500ms 节能间隔造成起手停顿
+                if self.shell.transition_kind != TransitionKind::None {
+                    ctx.request_repaint();
                 }
             });
 

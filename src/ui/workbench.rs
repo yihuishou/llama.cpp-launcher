@@ -57,24 +57,73 @@ pub struct WorkbenchContext<'a> {
     pub icons: &'a mut IconCache,
 }
 
+struct WorkbenchLayoutMetrics {
+    rail_x: f32,
+    scrollbar_x: f32,
+    scroll_area_rect: Rect,
+    eff_card_w: f32,
+    left_pad: f32,
+    anchor_center_x: f32,
+}
+
+fn compute_workbench_layout(full: Rect) -> WorkbenchLayoutMetrics {
+    let rail_x = full.right() - (DESIGN_W - RAIL_X);
+    let scrollbar_x = rail_x - (RAIL_X - SCROLLBAR_X);
+    let scroll_right = (scrollbar_x - 18.0).max(full.left() + SIDEBAR_W + 400.0);
+    let scroll_area_rect = Rect::from_min_max(
+        Pos2::new(full.left() + SIDEBAR_W, full.top()),
+        Pos2::new(scroll_right, full.bottom()),
+    );
+    let avail_w = scroll_area_rect.width();
+    let base_left_pad = (CARD_X - SIDEBAR_W).max(20.0);
+    let (eff_card_w, left_pad, anchor_center_x) = if avail_w <= 881.0 {
+        let cw = (avail_w - base_left_pad).clamp(580.0, CARD_W);
+        let lp = (avail_w - cw).clamp(16.0, base_left_pad);
+        let acx = full.left() + SIDEBAR_W + (ANCHOR_CENTER_X - SIDEBAR_W) * (avail_w / 881.0);
+        (cw, lp, acx)
+    } else {
+        let extra_w = avail_w - 881.0;
+        let cw = (CARD_W + extra_w * 0.55).min(avail_w - 96.0).min(1180.0);
+        let center_span = scrollbar_x - (full.left() + SIDEBAR_W);
+        let centered_pad = ((center_span - cw) * 0.5).max(24.0);
+        let blend = (extra_w / 160.0).clamp(0.0, 1.0);
+        let lp = lerp(base_left_pad, centered_pad, blend);
+        let card_center_x = full.left() + SIDEBAR_W + lp + cw * 0.5;
+        let acx = lerp(full.left() + ANCHOR_CENTER_X, card_center_x, blend);
+        (cw, lp, acx)
+    };
+    WorkbenchLayoutMetrics {
+        rail_x,
+        scrollbar_x,
+        scroll_area_rect,
+        eff_card_w,
+        left_pad,
+        anchor_center_x,
+    }
+}
+
 pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette) {
     let ctx = ui.ctx().clone();
     let full = ui.max_rect();
     let now = ctx.input(|i| i.time);
+    let is_full = ctx.input(|i| {
+        i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+    });
+    let win_r = CornerRadius::same(if is_full { 0 } else { 16 });
 
-    ui.painter()
-        .rect_filled(full, CornerRadius::same(16), pal.bg_window);
+    ui.painter().rect_filled(full, win_r, pal.bg_window);
 
     // -----------------------------------------------------------------------
-    // 1. Scrollable Content Area (`x: 250..1149`, cards at `300`, `w=831`)
+    // 1. Scrollable Content Area (`1301px` 下 card `w=831`，全屏时自适应居中扩展)
     // -----------------------------------------------------------------------
-    let scale_x = (full.width() / DESIGN_W).max(0.82);
-    let eff_card_w = (CARD_W * scale_x).min((SCROLLBAR_X - CARD_X - 18.0).max(620.0));
-    let scroll_area_rect = Rect::from_min_max(
-        Pos2::new(full.left() + SIDEBAR_W, full.top()),
-        Pos2::new(full.left() + SCROLLBAR_X - 18.0, full.bottom()),
-    );
+    let layout = compute_workbench_layout(full);
+    let eff_card_w = layout.eff_card_w;
+    let scroll_area_rect = layout.scroll_area_rect;
     let scroll_id = Id::new(("wb_scroll", wc.shell.active_page));
+    let is_log_page = matches!(
+        wc.shell.active_page,
+        NavPage::ServerLogs | NavPage::RpcLogs | NavPage::BuildLogs
+    );
 
     let mut current_scroll = wc.shell.scroll_offsets[wc.shell.active_page.as_index()];
     if let Some(target_y) = ctx.data(|d| d.get_temp::<f32>(scroll_id.with("target_y"))) {
@@ -99,13 +148,13 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
             ui.set_width(scroll_area_rect.width());
             ui.add_space(128.0);
             ui.horizontal(|ui| {
-                ui.add_space((CARD_X - SIDEBAR_W).max(20.0));
+                ui.add_space(layout.left_pad);
                 ui.vertical(|ui| {
                     ui.set_width(eff_card_w);
                     section_tops = draw_active_page_content(ui, wc, pal, eff_card_w, now);
                 });
             });
-            ui.add_space(48.0);
+            ui.add_space(if is_log_page { 20.0 } else { 48.0 });
         });
     let content_h = scroll_out.content_size.y;
     let new_scroll = scroll_out.state.clamped_offset().y;
@@ -142,18 +191,18 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
     // -----------------------------------------------------------------------
     // 2. Top Header Frosted Fade + Aligned Title & Search + Centered Carousel
     // -----------------------------------------------------------------------
-    draw_top_header_overlay(ui, wc, pal, full, &rel_section_offsets, scroll_id);
+    draw_top_header_overlay(ui, wc, pal, full, &layout, &rel_section_offsets, scroll_id);
 
     // -----------------------------------------------------------------------
     // 3. Left Sidebar
     // -----------------------------------------------------------------------
-    draw_left_sidebar(ui, wc, pal, full, now);
+    draw_left_sidebar(ui, wc, pal, full, win_r, now);
 
     // -----------------------------------------------------------------------
-    // 4. Custom Crimson Scrollbar (`x: 1149`)
+    // 4. Custom Crimson Scrollbar
     // -----------------------------------------------------------------------
     let sb_rect = Rect::from_min_size(
-        Pos2::new(full.left() + SCROLLBAR_X, full.top() + 134.0),
+        Pos2::new(layout.scrollbar_x, full.top() + 134.0),
         Vec2::new(7.0, (full.height() - 160.0).max(120.0)),
     );
     let mut sb_offset = new_scroll;
@@ -173,9 +222,9 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
     }
 
     // -----------------------------------------------------------------------
-    // 5. Right Telemetry & Action Rail (`x: 1182, w: 84`)
+    // 5. Right Telemetry & Action Rail (`rail_x`)
     // -----------------------------------------------------------------------
-    draw_right_rail(ui, wc, pal, full, now);
+    draw_right_rail(ui, wc, pal, full, layout.rail_x, now);
 
     // -----------------------------------------------------------------------
     // 6. Top Window Controls (`_`, `[ ]`, `X`)
@@ -189,19 +238,21 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
     draw_workbench_modals(ui, wc, pal, now);
     draw_toast(ui, wc.shell, pal, full, now);
 
-    ui.painter().rect_stroke(
-        full.shrink(0.5),
-        CornerRadius::same(16),
-        Stroke::new(
-            1.0,
-            if pal.dark {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 16)
-            } else {
-                Color32::from_rgba_unmultiplied(0, 0, 0, 22)
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
+    if !is_full {
+        ui.painter().rect_stroke(
+            full.shrink(0.5),
+            win_r,
+            Stroke::new(
+                1.0,
+                if pal.dark {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
 
 fn draw_active_page_content(
@@ -345,6 +396,7 @@ fn draw_left_sidebar(
     wc: &mut WorkbenchContext<'_>,
     pal: &Palette,
     full: Rect,
+    win_r: CornerRadius,
     now: f64,
 ) {
     let ctx = ui.ctx().clone();
@@ -353,10 +405,16 @@ fn draw_left_sidebar(
     let sy = (full.height() / DESIGN_H).clamp(0.75, 1.35);
     let p_y = |y: f32| full.top() + y * sy;
 
-    ui.painter().rect_filled(sb, CornerRadius::same(16), pal.bg_sidebar);
+    let sb_r = CornerRadius {
+        nw: win_r.nw,
+        sw: win_r.sw,
+        ne: 16,
+        se: 16,
+    };
+    ui.painter().rect_filled(sb, sb_r, pal.bg_sidebar);
     ui.painter().rect_stroke(
         sb.shrink(0.5),
-        CornerRadius::same(16),
+        sb_r,
         Stroke::new(1.0, pal.border_sidebar),
         egui::StrokeKind::Inside,
     );
@@ -1016,7 +1074,7 @@ fn page_anchors(page: NavPage, is_kvmem: bool, zh: bool) -> &'static [&'static s
             "Loading",
             "Embedding",
         ],
-        (NavPage::Mcp, true) => &["MCP 设置", "MCP Servers"],
+        (NavPage::Mcp, true) => &["MCP 设置", "MCP 服务器"],
         (NavPage::Mcp, false) => &["MCP Settings", "MCP Servers"],
         (NavPage::ServerLogs, true) => &["服务器日志"],
         (NavPage::ServerLogs, false) => &["Server Logs"],
@@ -1066,6 +1124,7 @@ fn draw_top_header_overlay(
     wc: &mut WorkbenchContext<'_>,
     pal: &Palette,
     full: Rect,
+    layout: &WorkbenchLayoutMetrics,
     section_offsets: &[f32],
     scroll_id: Id,
 ) {
@@ -1074,7 +1133,7 @@ fn draw_top_header_overlay(
     let is_kvmem = wc.settings.llama_cpp_type_effective().is_kvmem();
     let header_rect = Rect::from_min_max(
         Pos2::new(full.left() + SIDEBAR_W, full.top()),
-        Pos2::new(full.left() + SCROLLBAR_X - 4.0, full.top() + 123.0),
+        Pos2::new(layout.scrollbar_x - 4.0, full.top() + 123.0),
     );
 
     let bg_solid = pal.bg_window;
@@ -1143,7 +1202,7 @@ fn draw_top_header_overlay(
     )
     .clamp(0.0, (anchors.len().saturating_sub(1)) as f32);
 
-    let center_x = full.left() + (ANCHOR_CENTER_X * (full.width() / DESIGN_W));
+    let center_x = layout.anchor_center_x;
     let ul_rect =
         Rect::from_min_size(Pos2::new(center_x - 11.0, hdr_cy + 19.0), Vec2::new(22.0, 3.0));
     ui.painter()
@@ -1174,7 +1233,7 @@ fn draw_top_header_overlay(
 
     for (i, &lbl) in anchors.iter().enumerate() {
         let cx = center_x + (raw_centers[i] - anchor_shift);
-        if cx < title_pos.x + mod_galley.size().x + 58.0 || cx > full.left() + SCROLLBAR_X - 24.0 {
+        if cx < title_pos.x + mod_galley.size().x + 58.0 || cx > layout.scrollbar_x - 24.0 {
             continue;
         }
         let closeness = (1.0 - (spring_idx - i as f32).abs()).clamp(0.0, 1.0);
@@ -1358,9 +1417,9 @@ fn draw_right_rail(
     wc: &mut WorkbenchContext<'_>,
     pal: &Palette,
     full: Rect,
+    x: f32,
     now: f64,
 ) {
-    let x = full.right() - (DESIGN_W - RAIL_X);
     let sy = (full.height() / DESIGN_H).clamp(0.75, 1.35);
     let zh = matches!(*wc.lang, Language::Zh);
 
@@ -1962,5 +2021,39 @@ fn draw_toast(
         } else {
             shell.toast = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compute_workbench_layout_preserves_design_and_centers_fullscreen() {
+        let design = compute_workbench_layout(Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(DESIGN_W, DESIGN_H),
+        ));
+        assert!((design.rail_x - RAIL_X).abs() < 0.01);
+        assert!((design.scrollbar_x - SCROLLBAR_X).abs() < 0.01);
+        assert!((design.eff_card_w - CARD_W).abs() < 0.01);
+        assert!((design.left_pad - (CARD_X - SIDEBAR_W)).abs() < 0.01);
+        assert!((design.anchor_center_x - ANCHOR_CENTER_X).abs() < 0.01);
+
+        let full_hd = compute_workbench_layout(Rect::from_min_size(
+            Pos2::ZERO,
+            Vec2::new(1920.0, 1080.0),
+        ));
+        assert!((full_hd.rail_x - (1920.0 - (DESIGN_W - RAIL_X))).abs() < 0.01);
+        assert!((full_hd.scrollbar_x - (full_hd.rail_x - (RAIL_X - SCROLLBAR_X))).abs() < 0.01);
+        assert!(full_hd.eff_card_w > CARD_W);
+        assert!(full_hd.left_pad > (CARD_X - SIDEBAR_W));
+        let card_left = SIDEBAR_W + full_hd.left_pad;
+        let card_right = card_left + full_hd.eff_card_w;
+        assert!(card_right < full_hd.scrollbar_x - 20.0);
+        assert!(full_hd.anchor_center_x < full_hd.scrollbar_x - 24.0);
+
+        let mcp_zh = page_anchors(NavPage::Mcp, false, true);
+        assert_eq!(mcp_zh, &["MCP 设置", "MCP 服务器"]);
     }
 }

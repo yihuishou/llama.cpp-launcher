@@ -40,6 +40,13 @@ impl CubicBezier {
         x2: 0.34,
         y2: 1.16,
     };
+    /// Gentle macOS/iOS-style sheet slide curve: smooth takeoff with long cushioned settle.
+    pub const SHEET: Self = Self {
+        x1: 0.32,
+        y1: 0.72,
+        x2: 0.0,
+        y2: 1.0,
+    };
 
     #[inline]
     fn sample_curve(a: f32, b: f32, t: f32) -> f32 {
@@ -250,6 +257,9 @@ mod tests {
     fn cubic_bezier_boundaries_match() {
         assert!((CubicBezier::EASE.eval(0.0) - 0.0).abs() < 1e-4);
         assert!((CubicBezier::EASE.eval(1.0) - 1.0).abs() < 1e-4);
+        assert!((CubicBezier::SHEET.eval(0.0) - 0.0).abs() < 1e-4);
+        assert!((CubicBezier::SHEET.eval(1.0) - 1.0).abs() < 1e-4);
+        assert!(CubicBezier::SHEET.eval(0.15) < CubicBezier::EASE.eval(0.15));
         assert!(CubicBezier::SPRING.eval(0.45) > 1.0);
     }
 }

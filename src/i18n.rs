@@ -1125,7 +1125,7 @@ impl Key {
             (Key::BtnEditMcpConfig, &Language::En) => "Edit Config",
             (Key::HintMcpTip, &Language::Zh) => "读取已有的 Cursor-compatible mcpServers 配置，按需启用后随 llama-server 启动",
             (Key::HintMcpTip, &Language::En) => "Load your existing Cursor-compatible mcpServers config and pass enabled servers to llama-server",
-            (Key::SectionMcpServers, &Language::Zh) => "MCP Servers",
+            (Key::SectionMcpServers, &Language::Zh) => "MCP 服务器",
             (Key::SectionMcpServers, &Language::En) => "MCP Servers",
             (Key::HintMcpEntryInvalid, &Language::Zh) => "配置条目不是对象，llama.cpp 将跳过",
             (Key::HintMcpEntryInvalid, &Language::En) => "Entry is not an object; llama.cpp will skip it",

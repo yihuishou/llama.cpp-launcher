@@ -20,6 +20,7 @@ fn render_log_entries(
 ) -> (Vec<f32>, bool) {
     let mut tops = Vec::new();
     let mut clear_clicked = false;
+    let card_top_y = ui.cursor().top();
     let (r_card, _) = widgets::figma_card(
         ui,
         i18n::t(title_key, lang),
@@ -165,10 +166,11 @@ fn render_log_entries(
             ui.add_space(10.0);
 
             if settings.max_log_lines != 0 {
-                // Use window viewport height (not outer ScrollArea's row available_height)
-                // so the log box expands cleanly to fill the page like v0.1.x.
+                // 按实测卡片顶部/工具栏已占用高度自适应计算日志区高度，保证卡片完整落在窗口内且外层不出现滚动条
                 let win_h = ui.ctx().content_rect().height();
-                let log_h = (win_h - 290.0).max(480.0);
+                let consumed_above_box = (ui.cursor().top() - card_top_y).max(90.0);
+                // 128(顶栏) + 20(底边距) + 24(内框上下边距) + 30(卡片底边距) + 10(防抖余量) = 212
+                let log_h = (win_h - consumed_above_box - 212.0).max(180.0);
                 let mut viewport_rect = egui::Rect::NOTHING;
                 let drag_id = egui::Id::new((scroll_salt, "drag_scroll_y"));
                 let pending_drag_y = ui.ctx().data(|d| d.get_temp::<f32>(drag_id));
@@ -219,7 +221,7 @@ fn render_log_entries(
                                 };
 
                             let resp = ui.add_sized(
-                                egui::vec2(ui.available_width(), log_h - 8.0),
+                                egui::vec2(ui.available_width(), (log_h - 4.0).max(120.0)),
                                 egui::TextEdit::multiline(&mut text_slice)
                                     .id_salt((scroll_salt, "editor"))
                                     .frame(egui::Frame::NONE)

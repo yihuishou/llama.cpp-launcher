@@ -130,6 +130,8 @@ pub struct UiShellState {
     pub active_page: NavPage,
     pub transition_kind: TransitionKind,
     pub transition_started_at: f64,
+    pub transition_progress: f32,
+    pub transition_warmed: bool,
 
     /// 启动页与侧边栏选中的预设名称（若仍存在）
     pub active_preset_name: Option<String>,
@@ -208,6 +210,8 @@ impl Default for UiShellState {
             active_page: NavPage::Presets,
             transition_kind: TransitionKind::None,
             transition_started_at: -10.0,
+            transition_progress: 0.0,
+            transition_warmed: false,
             active_preset_name: None,
             launch_ctx_index: 0,
             running_since: None,
@@ -260,6 +264,8 @@ impl UiShellState {
         self.screen = ScreenMode::Launch;
         self.transition_kind = TransitionKind::EnterLaunchFromBottom;
         self.transition_started_at = now;
+        self.transition_progress = 0.0;
+        self.transition_warmed = false;
         self.hud_wake_until = Some(now + 3.6);
         self.launch_preset_dropdown_open = false;
         self.sidebar_preset_dropdown_open = false;
@@ -275,6 +281,8 @@ impl UiShellState {
             TransitionKind::ExitLaunchToSetupDown
         };
         self.transition_started_at = now;
+        self.transition_progress = 0.0;
+        self.transition_warmed = false;
         self.launch_preset_dropdown_open = false;
         // 自动展开所属分组
         match page.module() {

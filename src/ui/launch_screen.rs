@@ -67,9 +67,13 @@ pub fn draw_launch_screen(
     ctx.request_repaint_after(std::time::Duration::from_millis(interval_ms));
 
     let sx = full.width() / DESIGN_W;
-    let sy = full.height() / DESIGN_H;
+    let sy = (full.height() / DESIGN_H).clamp(0.85, 1.50);
     let pt = |x: f32, y: f32| Pos2::new(full.left() + x * sx, full.top() + y * sy);
     let cx = full.center().x;
+    let is_full = ctx.input(|i| {
+        i.viewport().maximized.unwrap_or(false) || i.viewport().fullscreen.unwrap_or(false)
+    });
+    let win_r = CornerRadius::same(if is_full { 0 } else { 16 });
 
     // 1. 潮汐呼吸渐变背景（适配当前强调色）
     let period = match phase {
@@ -108,19 +112,21 @@ pub fn draw_launch_screen(
     // 随当前浅色/深色主题同步前景调色
     let launch_pal = *pal;
 
-    ui.painter().rect_stroke(
-        full.shrink(0.5),
-        CornerRadius::same(16),
-        Stroke::new(
-            1.0,
-            if pal.dark {
-                Color32::from_rgba_unmultiplied(255, 255, 255, 16)
-            } else {
-                Color32::from_rgba_unmultiplied(0, 0, 0, 22)
-            },
-        ),
-        egui::StrokeKind::Inside,
-    );
+    if !is_full {
+        ui.painter().rect_stroke(
+            full.shrink(0.5),
+            win_r,
+            Stroke::new(
+                1.0,
+                if pal.dark {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                } else {
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 22)
+                },
+            ),
+            egui::StrokeKind::Inside,
+        );
+    }
 
     // 2. 右上角窗口控制按钮
     paint_window_controls(ui, full, &launch_pal);

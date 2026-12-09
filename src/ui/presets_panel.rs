@@ -68,7 +68,14 @@ pub fn ui(
         });
     } else {
         let gap = 20.0;
-        let single_w = ((card_w - gap - 18.0) * 0.5).clamp(320.0, 390.0);
+        let cols = if card_w >= 1090.0 && indices.len() >= 3 {
+            3
+        } else {
+            2
+        };
+        let max_single = if cols == 2 { 520.0 } else { 390.0 };
+        let single_w = ((card_w - gap * (cols as f32 - 1.0) - 18.0) / cols as f32)
+            .clamp(320.0, max_single);
         let active_idx = shell.active_preset_index(settings);
 
         let mut action_load: Option<usize> = None;
@@ -81,7 +88,7 @@ pub fn ui(
         let mut action_toggle_auto: Option<usize> = None;
         let mut open_color_for: Option<(usize, Pos2)> = None;
 
-        for row in indices.chunks(2) {
+        for row in indices.chunks(cols) {
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = gap;
                 for &idx in row {
