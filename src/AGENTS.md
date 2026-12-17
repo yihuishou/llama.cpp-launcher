@@ -8,7 +8,7 @@ src 根下包含 app 外壳与核心子系统：i18n、下载/自更新、Figma 
 
 - main.rs: 入口（`windows_subsystem = "windows"` 无控制台）：init_logger（FileLogger/NoOpLogger 由配置 `log_to_file` 决定）、`--updater-switch <pid>` waiter 分支、`--minimized` 检测、纯 `eframe::NativeOptions` + 无边框透明 `1301x830`（最小 `1120x720`）窗口、`theme::install_fonts`、`load_window_icon`
 - app.rs: `LlamaLauncherApp`（`settings`/`settings_manager`/`server_manager`/`rpc_manager`/`downloader`/`updater`/`env_check`/`clone_handle`/`build_handle`/`telemetry`/`shell`/`icons`）+ 垂直过渡动效（启动页 ⇄ 工作台）+ `default_start_view` 路由 + DWM 标题栏同步 + 350ms 节流实时保存 + 开机自启（HKCU Run）+ 浏览器打开
-- telemetry.rs: 轻量级后台硬件监控模块（`TelemetryHandle` / `TelemetrySnapshot`，1.5s 周期；Windows `GetSystemTimes` + `GlobalMemoryStatusEx` + 节流 `nvidia-smi`；Linux `/proc` + `/sys`；仅工作台可见且未最小化时活跃）
+- telemetry.rs: 轻量级后台硬件监控模块（`TelemetryHandle` / `TelemetrySnapshot`，1.5s 周期；Windows `GetSystemTimes` + `GlobalMemoryStatusEx` + 节流 `nvidia-smi` + ADLX(`adlx-lite`) AMD GPU 采集，`merge_gpu_stats` 合并多源；Linux `/proc` + `/sys`；仅工作台可见且未最小化时活跃）
 - motion.rs: 纯动画原语（临界阻尼弹簧 `anim_spring`、三次贝塞尔 `CubicBezier::EASE`、`lerp`、`lerp_color`、`scale_rect_about_center`）
 - icons.rs: 零字体依赖 SVG 路径光栅与矢量图标（`IconCache`、`Frame 17.svg` 品牌徽章、侧边栏图标、搜索、复制/粘贴、三角形、警告标志等）
 - theme.rs: Dark/Light 双套 `Palette::from_config`、`AccentTheme`（6 套主题色）、`parse_hex` / `accent_color`、`install_fonts`、`apply_theme`、`paint_vertical_gradient`

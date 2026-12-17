@@ -32,6 +32,8 @@ regex = "1"
 shortcuts-rs = "1.1.1"
 raw-window-handle = "0.6.2"
 windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Dwm", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_System_SystemInformation"] }
+# AMD GPU 监控（运行时加载驱动自带的 amdadlx64.dll，无 AMD 显卡/驱动时初始化失败即降级）
+adlx-lite = "1.0.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11"] }

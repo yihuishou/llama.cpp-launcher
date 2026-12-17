@@ -4,7 +4,8 @@
 //! - 后台单线程按 1.5s 周期采样，通过 `Arc<Mutex<TelemetrySnapshot>>` 发布快照（`Copy` 结构体，UI 每帧读取零堆分配）。
 //! - UI 仅在右侧状态栏可见时激活采样；窗口最小化或退出时停止/不空转。
 //! - Windows 使用 Win32 API（`GetSystemTimes` + `GlobalMemoryStatusEx`）零进程开销采集 CPU/RAM；
-//!   GPU/VRAM 优先探测本机 `nvidia-smi`（`CREATE_NO_WINDOW`，2.0s 采样），不可用时优雅回退为 `None`。
+//!   GPU/VRAM 同时接入两条数据源并在快照中合并：NVIDIA 走 `nvidia-smi`（`CREATE_NO_WINDOW`，失败跳过），
+//!   AMD 走 ADLX（`adlx-lite`，加载驱动自带的 `amdadlx64.dll`，初始化失败则跳过）；均不可用时优雅回退为 `None`。
 //! - Linux 读取 `/proc/stat`、`/proc/meminfo` 与 `/sys/class/drm/card*/device/`。
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -131,6 +132,32 @@ pub(crate) fn parse_nvidia_smi_csv(stdout: &str) -> Option<(f32, f32, u64, u64)>
     Some((gpu_pct, vram_pct, sum_used, sum_total))
 }
 
+/// 合并多个监控源（NVIDIA / AMD，多卡）的采样：核心利用率取最大值，显存已用/总量累加后再算整体占比。
+/// 入参/返回值均为 `(gpu_percent, vram_used_mib, vram_total_mib)`。
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn merge_gpu_stats(
+    samples: &[(Option<f32>, u64, u64)],
+) -> (Option<f32>, Option<f32>, Option<u64>, Option<u64>) {
+    let mut gpu_pct: Option<f32> = None;
+    let mut sum_used: u64 = 0;
+    let mut sum_total: u64 = 0;
+    for &(gpu, used, total) in samples {
+        if let Some(g) = gpu {
+            let g = g.clamp(0.0, 100.0);
+            gpu_pct = Some(gpu_pct.map_or(g, |prev| prev.max(g)));
+        }
+        sum_used = sum_used.saturating_add(used);
+        sum_total = sum_total.saturating_add(total);
+    }
+    if sum_total == 0 {
+        (gpu_pct, None, None, None)
+    } else {
+        let vram_pct =
+            ((sum_used as f64 / sum_total as f64) * 100.0).clamp(0.0, 100.0) as f32;
+        (gpu_pct, Some(vram_pct), Some(sum_used), Some(sum_total))
+    }
+}
+
 #[cfg(any(target_os = "linux", test))]
 pub(crate) fn parse_proc_stat_totals(content: &str) -> Option<(u64, u64)> {
     let first = content.lines().find(|l| l.starts_with("cpu "))?;
@@ -182,14 +209,20 @@ pub(crate) fn parse_proc_meminfo(content: &str) -> Option<(f32, f32, f32)> {
 struct PlatformCollector {
     prev_cpu: Option<(u64, u64, u64)>,
     nvidia_smi_path: Option<std::path::PathBuf>,
+    amd: Option<amd_adlx::AmdMonitor>,
 }
 
 #[cfg(target_os = "windows")]
 impl PlatformCollector {
     fn new() -> Self {
+        // ADLX 初始化失败（无 AMD 显卡/驱动、旧驱动缺接口）或内部 panic 时直接禁用 AMD 采集，不影响其他指标
+        let amd = std::panic::catch_unwind(std::panic::AssertUnwindSafe(amd_adlx::AmdMonitor::new))
+            .ok()
+            .flatten();
         Self {
             prev_cpu: read_win_cpu_times(),
             nvidia_smi_path: find_nvidia_smi(),
+            amd,
         }
     }
 
@@ -215,6 +248,8 @@ impl PlatformCollector {
             snap.ram_total_gb = total_gb;
         }
 
+        // 收集所有 GPU 数据源：NVIDIA（nvidia-smi）+ AMD（ADLX），统一合并进快照
+        let mut gpu_samples: Vec<(Option<f32>, u64, u64)> = Vec::with_capacity(2);
         if let Some(ref smi) = self.nvidia_smi_path {
             use std::os::windows::process::CommandExt;
             if let Ok(out) = std::process::Command::new(smi)
@@ -227,17 +262,123 @@ impl PlatformCollector {
             {
                 if out.status.success() {
                     let s = String::from_utf8_lossy(&out.stdout);
-                    if let Some((gpu, vram_pct, used_mib, total_mib)) = parse_nvidia_smi_csv(&s) {
-                        snap.gpu_percent = Some(gpu);
-                        snap.vram_percent = Some(vram_pct);
-                        snap.vram_used_mib = Some(used_mib);
-                        snap.vram_total_mib = Some(total_mib);
+                    if let Some((gpu, _vram_pct, used_mib, total_mib)) = parse_nvidia_smi_csv(&s) {
+                        gpu_samples.push((Some(gpu), used_mib, total_mib));
                     }
                 }
             }
         }
+        if let Some(ref mut amd) = self.amd {
+            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| amd.sample())) {
+                Ok(Some((gpu, used_mib, total_mib))) => {
+                    gpu_samples.push((gpu, used_mib, total_mib));
+                }
+                Ok(None) => {}
+                // 驱动/ADLX 异常导致 panic 时停用 AMD 采集，避免拖垮整个 telemetry 线程
+                Err(_) => self.amd = None,
+            }
+        }
+        let (gpu_pct, vram_pct, vram_used, vram_total) = merge_gpu_stats(&gpu_samples);
+        snap.gpu_percent = gpu_pct;
+        snap.vram_percent = vram_pct;
+        snap.vram_used_mib = vram_used;
+        snap.vram_total_mib = vram_total;
 
         snap
+    }
+}
+
+/// AMD GPU 监控：经 ADLX（`amdadlx64.dll`，由 AMD 驱动随系统目录提供）读取 GPU 利用率与显存占用。
+/// 该模块创建于 telemetry 后台线程内，所有 ADLX 调用都在同一线程上完成。
+#[cfg(target_os = "windows")]
+mod amd_adlx {
+    use adlx_lite::gpu::Gpu;
+    use adlx_lite::helper::AdlxHelper;
+    use adlx_lite::performance_monitoring_services::PerformanceMonitoringServices;
+
+    struct AmdGpu {
+        gpu: Gpu,
+        usage_supported: bool,
+        vram_supported: bool,
+        total_vram_mib: u64,
+    }
+
+    pub(super) struct AmdMonitor {
+        gpus: Vec<AmdGpu>,
+        pms: PerformanceMonitoringServices,
+        // 声明在最后：字段按声明顺序 drop，必须确保 `pms`/`gpus` 先于 ADLX Terminate 释放
+        _helper: AdlxHelper,
+    }
+
+    impl AmdMonitor {
+        /// 初始化 ADLX 并枚举 AMD GPU；无可用 GPU 或驱动不支持监控时返回 `None`。
+        pub(super) fn new() -> Option<Self> {
+            let helper = AdlxHelper::new().ok()?;
+            let system = helper.system();
+            let gpu_list = system.gpus().ok()?;
+            let pms = system.performance_monitoring_services().ok()?;
+
+            let mut gpus = Vec::new();
+            for gpu in gpu_list.iter() {
+                let Ok(support) = pms.supported_gpu_metrics(&gpu) else {
+                    continue;
+                };
+                let usage_supported = support.is_supported_gpu_usage().unwrap_or(false);
+                let vram_supported = support.is_supported_gpu_vram().unwrap_or(false);
+                if !usage_supported && !vram_supported {
+                    continue;
+                }
+                let total_vram_mib = gpu.total_vram().unwrap_or(0) as u64;
+                gpus.push(AmdGpu {
+                    gpu,
+                    usage_supported,
+                    vram_supported,
+                    total_vram_mib,
+                });
+            }
+            if gpus.is_empty() {
+                return None;
+            }
+            Some(Self {
+                gpus,
+                pms,
+                _helper: helper,
+            })
+        }
+
+        /// 采样所有 AMD GPU：返回 `(最大核心利用率 %, 已用显存 MiB 合计, 总显存 MiB 合计)`。
+        pub(super) fn sample(&mut self) -> Option<(Option<f32>, u64, u64)> {
+            let mut gpu_pct: Option<f32> = None;
+            let mut used_mib: u64 = 0;
+            let mut total_mib: u64 = 0;
+            let mut any = false;
+
+            for g in &self.gpus {
+                let Ok(metrics) = self.pms.current_gpu_metrics(&g.gpu) else {
+                    continue;
+                };
+                if g.usage_supported {
+                    if let Ok(v) = metrics.usage() {
+                        if v.is_finite() {
+                            let v = (v as f32).clamp(0.0, 100.0);
+                            gpu_pct = Some(gpu_pct.map_or(v, |prev| prev.max(v)));
+                            any = true;
+                        }
+                    }
+                }
+                if g.vram_supported && g.total_vram_mib > 0 {
+                    if let Ok(v) = metrics.vram() {
+                        if v >= 0 {
+                            used_mib = used_mib.saturating_add(v as u64);
+                            total_mib = total_mib.saturating_add(g.total_vram_mib);
+                            any = true;
+                        }
+                    }
+                }
+            }
+
+            any.then_some((gpu_pct, used_mib, total_mib))
+        }
     }
 }
 
@@ -414,6 +555,23 @@ mod tests {
 
         assert!(parse_nvidia_smi_csv("").is_none());
         assert!(parse_nvidia_smi_csv("[N/A], [N/A], [N/A]").is_none());
+    }
+
+    #[test]
+    fn merge_gpu_stats_combines_sources() {
+        assert_eq!(merge_gpu_stats(&[]), (None, None, None, None));
+
+        let (gpu, vram_pct, used, total) =
+            merge_gpu_stats(&[(Some(30.0), 1000, 4000), (Some(80.0), 3000, 8000)]);
+        assert_eq!(gpu, Some(80.0));
+        assert_eq!((used, total), (Some(4000), Some(12000)));
+        assert!((vram_pct.unwrap() - 100.0 / 3.0).abs() < 1e-3);
+
+        // 仅有显存、无核心利用率的来源
+        let (gpu, vram_pct, used, total) = merge_gpu_stats(&[(None, 500, 1000)]);
+        assert_eq!(gpu, None);
+        assert_eq!(vram_pct, Some(50.0));
+        assert_eq!((used, total), (Some(500), Some(1000)));
     }
 
     #[test]
