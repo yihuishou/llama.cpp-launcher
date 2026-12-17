@@ -67,6 +67,9 @@ cargo build --release
 - Rust 1.70+
 - Windows: Visual Studio Build Tools or MinGW
 - Linux: X11 development libraries
+- Runtime graphics: a GPU driver supporting **OpenGL 2.0 or newer** is required (Windows without a vendor GPU driver only provides OpenGL 1.1 and the app cannot start)
+
+> 💡 **Nothing happens after double-clicking / window won't open?** This app is built on eframe/egui (OpenGL rendering) and requires OpenGL 2.0+. On virtual machines, remote desktop sessions, or Windows machines without a GPU driver, install the vendor graphics driver first (or enable 3D acceleration in the VM). If installing a driver is not an option, copy `opengl32.dll` and `libgallium_wgl.dll` (x64, llvmpipe software rendering) from [mesa-dist-win](https://github.com/pal1000/mesa-dist-win) next to the executable and start it again.
 
 ⚡ **Quick Start**
 

@@ -67,6 +67,9 @@ cargo build --release
 - Rust 1.70+
 - Windows: 需要 Visual Studio Build Tools 或 MinGW
 - Linux: 需要 X11 开发库
+- 运行时图形环境: 需要支持 **OpenGL 2.0 及以上** 的显卡驱动（Windows 未安装显卡驱动时系统仅提供 OpenGL 1.1，程序无法启动）
+
+> 💡 **双击后没有反应 / 界面无法打开？** 本程序基于 eframe/egui（OpenGL 渲染），要求显卡驱动支持 OpenGL 2.0+。若在虚拟机、远程桌面或未安装显卡驱动的 Windows 上无法启动，请先安装显卡厂商驱动（或在虚拟机中开启 3D 加速）。实在无法安装驱动时，可将 [mesa-dist-win](https://github.com/pal1000/mesa-dist-win) 中的 `opengl32.dll` 与 `libgallium_wgl.dll`（x64，llvmpipe 软件渲染）复制到程序所在目录后再启动。
 
 ⚡ **快速使用？**
 
