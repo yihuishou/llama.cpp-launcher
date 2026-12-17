@@ -10,35 +10,6 @@ use crate::ui::widgets;
 use egui::{CornerRadius, Pos2, Rect, Sense, Stroke, Vec2};
 use poll_promise::Promise;
 
-#[derive(Clone, Default)]
-struct ParamSearch {
-    query: String,
-    pending_focus: bool,
-}
-
-fn with_search<R>(ui: &egui::Ui, f: impl FnOnce(&mut ParamSearch) -> R) -> R {
-    let id = egui::Id::new("params_panel_search");
-    ui.memory_mut(|m| f(m.data.get_temp_mut_or_default::<ParamSearch>(id)))
-}
-
-pub fn render_search_bar(ui: &mut egui::Ui, lang: &Language, pal: &Palette, width: f32) {
-    let mut query = with_search(ui, |s| s.query.clone());
-    if widgets::figma_input_box(
-        ui,
-        ui.id().with("params_local_search_input"),
-        &mut query,
-        width,
-        i18n::t(Key::ParamSearchHint, lang),
-        pal,
-    ) {
-        with_search(ui, |s| {
-            s.query = query;
-            s.pending_focus = true;
-        });
-    }
-    ui.add_space(10.0);
-}
-
 fn searchable<R>(
     ui: &mut egui::Ui,
     keywords: &[&str],
@@ -46,23 +17,8 @@ fn searchable<R>(
     pal: &Palette,
     content: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
-    let (matched, take_focus) = with_search(ui, |s| {
-        let ext = external_query.trim();
-        let q = if !ext.is_empty() {
-            ext.to_lowercase()
-        } else {
-            s.query.trim().to_lowercase()
-        };
-        if q.is_empty() {
-            return (false, false);
-        }
-        let matched = keywords.iter().any(|k| k.to_lowercase().contains(&q));
-        let take = matched && s.pending_focus;
-        if take {
-            s.pending_focus = false;
-        }
-        (matched, take)
-    });
+    let q = external_query.trim().to_lowercase();
+    let matched = !q.is_empty() && keywords.iter().any(|k| k.to_lowercase().contains(&q));
     if !matched {
         return content(ui);
     }
@@ -76,9 +32,6 @@ fn searchable<R>(
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, content);
-    if take_focus {
-        frame.response.scroll_to_me(Some(egui::Align::Center));
-    }
     frame.inner
 }
 
@@ -726,8 +679,6 @@ pub fn render(
     let mut tops = Vec::with_capacity(16);
     let inner_w = (card_w - 118.0).max(240.0);
     let ext_q = search_highlight;
-
-    render_search_bar(ui, lang, pal, card_w);
 
     let server_path_valid = settings
         .server_path
