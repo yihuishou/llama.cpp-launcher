@@ -67,6 +67,29 @@ struct WorkbenchLayoutMetrics {
     anchor_center_x: f32,
 }
 
+/// 将程序化滚动目标限制在 `[0, max_scroll]`，避免目标超出最大滚动量时永远无法收敛。
+fn clamp_scroll_target(target_y: f32, max_scroll: f32) -> f32 {
+    target_y.clamp(0.0, max_scroll.max(0.0))
+}
+
+/// 根据当前滚动位置解析高亮锚点；内容可滚动且已到达底部时固定落在最后一项。
+fn resolve_active_anchor(rel_section_offsets: &[f32], scroll: f32, max_scroll: f32) -> usize {
+    if rel_section_offsets.is_empty() {
+        return 0;
+    }
+    if rel_section_offsets.len() > 1 && max_scroll > 0.5 && scroll >= max_scroll - 0.5 {
+        return rel_section_offsets.len() - 1;
+    }
+    let lookahead = scroll + 145.0;
+    let mut best_idx = 0;
+    for (i, &off) in rel_section_offsets.iter().enumerate() {
+        if lookahead >= off {
+            best_idx = i;
+        }
+    }
+    best_idx
+}
+
 fn compute_workbench_layout(full: Rect) -> WorkbenchLayoutMetrics {
     let rail_x = full.right() - (DESIGN_W - RAIL_X);
     let scrollbar_x = rail_x - (RAIL_X - SCROLLBAR_X);
@@ -126,8 +149,13 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
         NavPage::ServerLogs | NavPage::RpcLogs | NavPage::BuildLogs
     );
 
+    let max_scroll_key = scroll_id.with("max_y");
     let mut current_scroll = wc.shell.scroll_offsets[wc.shell.active_page.as_index()];
-    if let Some(target_y) = ctx.data(|d| d.get_temp::<f32>(scroll_id.with("target_y"))) {
+    if let Some(raw_target) = ctx.data(|d| d.get_temp::<f32>(scroll_id.with("target_y"))) {
+        let max_scroll = ctx
+            .data(|d| d.get_temp::<f32>(max_scroll_key))
+            .unwrap_or(f32::INFINITY);
+        let target_y = clamp_scroll_target(raw_target, max_scroll);
         let dt = ctx.input(|i| i.unstable_dt).max(1.0 / 60.0);
         let diff = target_y - current_scroll;
         if diff.abs() < 0.8 {
@@ -160,6 +188,13 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
     let content_h = scroll_out.content_size.y;
     let new_scroll = scroll_out.state.clamped_offset().y;
     wc.shell.scroll_offsets[wc.shell.active_page.as_index()] = new_scroll;
+    let max_scroll = (content_h - scroll_area_rect.height()).max(0.0);
+    ctx.data_mut(|d| d.insert_temp(max_scroll_key, max_scroll));
+    if let Some(target_y) = ctx.data(|d| d.get_temp::<f32>(scroll_id.with("target_y"))) {
+        if target_y > max_scroll {
+            ctx.data_mut(|d| d.insert_temp(scroll_id.with("target_y"), max_scroll));
+        }
+    }
 
     let mut rel_section_offsets: Vec<f32> = section_tops
         .iter()
@@ -172,19 +207,18 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
     let programmatic_scroll_active =
         ctx.data(|d| d.get_temp::<f32>(scroll_id.with("target_y"))).is_some();
     if !programmatic_scroll_active && rel_section_offsets.len() > 1 {
-        let mut best_idx = 0;
-        let lookahead = new_scroll + 145.0;
-        for (i, &off) in rel_section_offsets.iter().enumerate() {
-            if lookahead >= off {
-                best_idx = i;
-            }
-        }
+        let best_idx = resolve_active_anchor(&rel_section_offsets, new_scroll, max_scroll);
         set_active_anchor_for_page(wc.shell, best_idx);
     }
 
     if let Some(sec_idx) = wc.shell.pending_jump_anchor.take() {
         if let Some(&off) = rel_section_offsets.get(sec_idx) {
-            ctx.data_mut(|d| d.insert_temp(scroll_id.with("target_y"), off));
+            ctx.data_mut(|d| {
+                d.insert_temp(
+                    scroll_id.with("target_y"),
+                    clamp_scroll_target(off, max_scroll),
+                )
+            });
             ctx.request_repaint();
         }
     }
@@ -2068,5 +2102,17 @@ mod tests {
 
         let mcp_zh = page_anchors(NavPage::Mcp, false, true);
         assert_eq!(mcp_zh, &["MCP 设置", "MCP 服务器"]);
+    }
+
+    #[test]
+    fn scroll_target_and_anchor_handle_last_section_overshoot() {
+        let offsets = [0.0, 300.0, 620.0, 900.0];
+        let max_scroll = 640.0;
+        // 最后一张卡片目标偏移超出最大滚动量时需收敛到 max_scroll
+        assert_eq!(clamp_scroll_target(900.0, max_scroll), max_scroll);
+        assert_eq!(clamp_scroll_target(-8.0, max_scroll), 0.0);
+        // 到达底部时高亮应停留在最后一项，而不是回退到上一项
+        assert_eq!(resolve_active_anchor(&offsets, max_scroll, max_scroll), 3);
+        assert_eq!(resolve_active_anchor(&offsets, 300.0, max_scroll), 1);
     }
 }
