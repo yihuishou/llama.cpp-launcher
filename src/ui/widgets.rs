@@ -830,7 +830,7 @@ pub fn figma_rail_action_tile(
 }
 
 /// 无边框窗口标题栏控制按钮与拖拽区
-pub fn paint_window_controls(ui: &mut Ui, full_rect: Rect, pal: &Palette) {
+pub fn paint_window_controls(ui: &mut Ui, full_rect: Rect, pal: &Palette, id_salt: &'static str) {
     let min_rect = Rect::from_min_size(
         Pos2::new(full_rect.right() - 104.0, full_rect.top() + 8.0),
         Vec2::splat(26.0),
@@ -844,9 +844,9 @@ pub fn paint_window_controls(ui: &mut Ui, full_rect: Rect, pal: &Palette) {
         Vec2::splat(26.0),
     );
 
-    let min_r = ui.interact(min_rect, Id::new("win_min"), Sense::click());
-    let max_r = ui.interact(max_rect, Id::new("win_max"), Sense::click());
-    let cls_r = ui.interact(cls_rect, Id::new("win_cls"), Sense::click());
+    let min_r = ui.interact(min_rect, Id::new((id_salt, "win_min")), Sense::click());
+    let max_r = ui.interact(max_rect, Id::new((id_salt, "win_max")), Sense::click());
+    let cls_r = ui.interact(cls_rect, Id::new((id_salt, "win_cls")), Sense::click());
 
     let p = ui.painter();
     let draw_hover = |r: &Response, danger: bool| {
@@ -900,7 +900,7 @@ pub fn paint_window_controls(ui: &mut Ui, full_rect: Rect, pal: &Palette) {
         full_rect.min + Vec2::new(260.0, 0.0),
         Vec2::new((full_rect.width() - 380.0).max(100.0), 26.0),
     );
-    let drag_r = ui.interact(drag_rect, Id::new("win_drag"), Sense::drag());
+    let drag_r = ui.interact(drag_rect, Id::new((id_salt, "win_drag")), Sense::drag());
     if drag_r.drag_started() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }

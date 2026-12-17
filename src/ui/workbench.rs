@@ -230,7 +230,7 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
     // -----------------------------------------------------------------------
     // 6. Top Window Controls (`_`, `[ ]`, `X`)
     // -----------------------------------------------------------------------
-    paint_window_controls(ui, full, pal);
+    paint_window_controls(ui, full, pal, "wb");
 
     // -----------------------------------------------------------------------
     // 7. Popups & Modals

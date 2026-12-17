@@ -129,7 +129,7 @@ pub fn draw_launch_screen(
     }
 
     // 2. 右上角窗口控制按钮
-    paint_window_controls(ui, full, &launch_pal);
+    paint_window_controls(ui, full, &launch_pal, "launch");
 
     // 3. 顶部 “^ 继续设置” -> 下拉切换至工作台 Server 页
     let setup_rect = Rect::from_center_size(pt(650.5, 48.0), Vec2::new(160.0, 56.0));
