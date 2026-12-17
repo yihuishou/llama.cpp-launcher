@@ -22,12 +22,18 @@ fn searchable<R>(
     if !matched {
         return content(ui);
     }
-    let fill = egui::Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 28);
+    let fill =
+        egui::Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 28);
     let frame = egui::Frame::NONE
         .fill(fill)
         .stroke(Stroke::new(
             1.0,
-            egui::Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 140),
+            egui::Color32::from_rgba_unmultiplied(
+                pal.accent.r(),
+                pal.accent.g(),
+                pal.accent.b(),
+                140,
+            ),
         ))
         .corner_radius(CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(10, 6))
@@ -54,7 +60,8 @@ fn figma_slider_f32(
 
         let track_h = 6.0;
         let hit_h = 22.0;
-        let (hit_rect, resp) = ui.allocate_exact_size(Vec2::new(slider_w, hit_h), Sense::click_and_drag());
+        let (hit_rect, resp) =
+            ui.allocate_exact_size(Vec2::new(slider_w, hit_h), Sense::click_and_drag());
 
         if (resp.clicked() || resp.dragged()) && span > 0.0 {
             if let Some(pos) = resp.interact_pointer_pos() {
@@ -86,7 +93,11 @@ fn figma_slider_f32(
             pal.accent,
         );
         let knob_x = track_rect.left() + track_rect.width() * smooth_frac;
-        let knob_r = if resp.hovered() || resp.dragged() { 8.0 } else { 7.0 };
+        let knob_r = if resp.hovered() || resp.dragged() {
+            8.0
+        } else {
+            7.0
+        };
         p.circle_filled(Pos2::new(knob_x, track_rect.center().y), knob_r, pal.knob);
         p.circle_stroke(
             Pos2::new(knob_x, track_rect.center().y),
@@ -98,16 +109,7 @@ fn figma_slider_f32(
         }
 
         let mut dv_val = *value;
-        if widgets::figma_drag_value(
-            ui,
-            id.with("dv"),
-            &mut dv_val,
-            range,
-            step,
-            76.0,
-            "",
-            pal,
-        ) {
+        if widgets::figma_drag_value(ui, id.with("dv"), &mut dv_val, range, step, 76.0, "", pal) {
             *value = dv_val;
             changed = true;
         }
@@ -395,16 +397,7 @@ fn plain_drag_num<Num: egui::emath::Numeric>(
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(8.0, 4.0);
-            widgets::figma_drag_value(
-                ui,
-                ui.id().with(id_salt),
-                val,
-                range,
-                speed,
-                130.0,
-                "",
-                pal,
-            );
+            widgets::figma_drag_value(ui, ui.id().with(id_salt), val, range, speed, 130.0, "", pal);
             if let Some(hk) = hint_key {
                 ui.label(
                     egui::RichText::new(i18n::t(hk, lang))
@@ -620,7 +613,8 @@ fn render_device_probe(
                                     );
                                 }
                                 let rpc_entry = format!("RPC{}", idx);
-                                let already = device_field.split(',').any(|s| s.trim() == rpc_entry);
+                                let already =
+                                    device_field.split(',').any(|s| s.trim() == rpc_entry);
                                 if widgets::figma_auto_pill(
                                     ui,
                                     ui.id().with((id_salt, "rpc_add", idx)),
@@ -687,11 +681,17 @@ pub fn render(
         .is_some_and(is_server_binary_name);
     let can_start = server_path_valid && !settings.model_path.as_os_str().is_empty();
 
-    tops.push(card_context_batch(ui, settings, lang, ext_q, can_start, pal, card_w, inner_w));
+    tops.push(card_context_batch(
+        ui, settings, lang, ext_q, can_start, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
-    tops.push(card_thinking_conversation(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    tops.push(card_thinking_conversation(
+        ui, settings, lang, ext_q, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
-    tops.push(card_gpu_device(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    tops.push(card_gpu_device(
+        ui, settings, lang, ext_q, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
     tops.push(card_kv_cache(ui, settings, lang, ext_q, pal, card_w));
     if settings.llama_cpp_type_effective().is_kvmem() {
@@ -701,23 +701,37 @@ pub fn render(
     ui.add_space(18.0);
     tops.push(card_spec_decoding(ui, settings, lang, ext_q, pal, card_w));
     ui.add_space(18.0);
-    tops.push(card_multimodal(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    tops.push(card_multimodal(
+        ui, settings, lang, ext_q, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
     tops.push(card_threads(ui, settings, lang, ext_q, pal, card_w));
     ui.add_space(18.0);
-    tops.push(card_sampling(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    tops.push(card_sampling(
+        ui, settings, lang, ext_q, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
-    tops.push(card_samplers(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    tops.push(card_samplers(
+        ui, settings, lang, ext_q, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
-    tops.push(card_structured_output(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    tops.push(card_structured_output(
+        ui, settings, lang, ext_q, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
     tops.push(card_long_context(ui, settings, lang, ext_q, pal, card_w));
     ui.add_space(18.0);
-    tops.push(card_adapter(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    tops.push(card_adapter(
+        ui, settings, lang, ext_q, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
-    tops.push(card_runtime(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    tops.push(card_runtime(
+        ui, settings, lang, ext_q, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
-    tops.push(card_loading(ui, settings, lang, ext_q, pal, card_w, inner_w));
+    tops.push(card_loading(
+        ui, settings, lang, ext_q, pal, card_w, inner_w,
+    ));
     ui.add_space(18.0);
     tops.push(card_embedding(ui, settings, lang, ext_q, pal, card_w));
 
@@ -783,11 +797,11 @@ fn card_context_batch(
                         {
                             let s_clone = settings.clone();
                             let l_clone = lang.clone();
-                            settings.max_context_promise =
-                                MaxContextPromiseWrapper(Some(Promise::spawn_thread(
-                                    "calc_max_context",
-                                    move || kv_cache::calc_max_context_facade(&s_clone, &l_clone),
-                                )));
+                            settings.max_context_promise = MaxContextPromiseWrapper(Some(
+                                Promise::spawn_thread("calc_max_context", move || {
+                                    kv_cache::calc_max_context_facade(&s_clone, &l_clone)
+                                }),
+                            ));
                         }
                         if let Some(ref promise) = settings.max_context_promise.0 {
                             match promise.ready() {
@@ -904,11 +918,11 @@ fn card_context_batch(
                         {
                             let s_clone = settings.clone();
                             let l_clone = lang.clone();
-                            settings.kv_cache_promise =
-                                KvCachePromiseWrapper(Some(Promise::spawn_thread(
-                                    "calc_kv_cache",
-                                    move || kv_cache::calc_and_format(&s_clone, &l_clone),
-                                )));
+                            settings.kv_cache_promise = KvCachePromiseWrapper(Some(
+                                Promise::spawn_thread("calc_kv_cache", move || {
+                                    kv_cache::calc_and_format(&s_clone, &l_clone)
+                                }),
+                            ));
                         }
                         if let Some(ref promise) = settings.kv_cache_promise.0 {
                             match promise.ready() {
@@ -1115,7 +1129,10 @@ fn card_thinking_conversation(
                     ("auto", i18n::t(Key::ReasoningFormatAuto, lang)),
                     ("none", i18n::t(Key::ReasoningFormatNone, lang)),
                     ("deepseek", i18n::t(Key::ReasoningFormatDeepseek, lang)),
-                    ("deepseek-legacy", i18n::t(Key::ReasoningFormatDeepseekLegacy, lang)),
+                    (
+                        "deepseek-legacy",
+                        i18n::t(Key::ReasoningFormatDeepseekLegacy, lang),
+                    ),
                 ],
                 pal,
                 lang,
@@ -1252,7 +1269,8 @@ fn card_thinking_conversation(
                                 pal,
                             );
                             ui.add_space(4.0);
-                            let mut file_str = settings.chat_template_file.to_string_lossy().to_string();
+                            let mut file_str =
+                                settings.chat_template_file.to_string_lossy().to_string();
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 8.0;
                                 if widgets::figma_input_box(
@@ -1263,7 +1281,8 @@ fn card_thinking_conversation(
                                     "",
                                     pal,
                                 ) {
-                                    settings.chat_template_file = std::path::PathBuf::from(&file_str);
+                                    settings.chat_template_file =
+                                        std::path::PathBuf::from(&file_str);
                                 }
                                 if widgets::figma_auto_pill(
                                     ui,
@@ -1612,7 +1631,8 @@ fn card_gpu_device(
                             );
                             ui.horizontal_wrapped(|ui| {
                                 ui.spacing_mut().item_spacing = Vec2::new(8.0, 6.0);
-                                let ffn_set = settings.override_tensor == ".ffn_(gate|up|down).=CPU";
+                                let ffn_set =
+                                    settings.override_tensor == ".ffn_(gate|up|down).=CPU";
                                 if widgets::figma_auto_pill(
                                     ui,
                                     ui.id().with("ov_ffn"),
@@ -1623,7 +1643,8 @@ fn card_gpu_device(
                                 )
                                 .clicked()
                                 {
-                                    settings.override_tensor = ".ffn_(gate|up|down).=CPU".to_string();
+                                    settings.override_tensor =
+                                        ".ffn_(gate|up|down).=CPU".to_string();
                                 }
                                 let ngram_set = settings
                                     .override_tensor
@@ -1664,7 +1685,11 @@ fn card_gpu_device(
                 ui,
                 "numa",
                 ext_q,
-                &[i18n::t(Key::EnableNuma, lang), i18n::t(Key::LabelNuma, lang), "--numa"],
+                &[
+                    i18n::t(Key::EnableNuma, lang),
+                    i18n::t(Key::LabelNuma, lang),
+                    "--numa",
+                ],
                 &mut settings.enable_numa,
                 &mut settings.numa,
                 Key::EnableNuma,
@@ -1724,34 +1749,40 @@ fn card_gpu_device(
                     "--cpu-range-batch",
                 ),
             ] {
-                searchable(ui, &[i18n::t(ek, lang), i18n::t(lk, lang), flag], ext_q, pal, |ui| {
-                    widgets::figma_toggle_row(
-                        ui,
-                        ui.id().with((salt, "en")),
-                        en,
-                        i18n::t(ek, lang),
-                        Some(i18n::t(hk, lang)),
-                        pal,
-                    );
-                    if *en {
-                        ui.add_space(6.0);
-                        ui.indent((salt, "ind"), |ui| {
-                            plain_text_row(
-                                ui,
-                                salt,
-                                ext_q,
-                                &[flag],
-                                txt,
-                                lk,
-                                None,
-                                Some(htk),
-                                (inner_w - 40.0).max(200.0),
-                                pal,
-                                lang,
-                            );
-                        });
-                    }
-                });
+                searchable(
+                    ui,
+                    &[i18n::t(ek, lang), i18n::t(lk, lang), flag],
+                    ext_q,
+                    pal,
+                    |ui| {
+                        widgets::figma_toggle_row(
+                            ui,
+                            ui.id().with((salt, "en")),
+                            en,
+                            i18n::t(ek, lang),
+                            Some(i18n::t(hk, lang)),
+                            pal,
+                        );
+                        if *en {
+                            ui.add_space(6.0);
+                            ui.indent((salt, "ind"), |ui| {
+                                plain_text_row(
+                                    ui,
+                                    salt,
+                                    ext_q,
+                                    &[flag],
+                                    txt,
+                                    lk,
+                                    None,
+                                    Some(htk),
+                                    (inner_w - 40.0).max(200.0),
+                                    pal,
+                                    lang,
+                                );
+                            });
+                        }
+                    },
+                );
                 ui.add_space(6.0);
             }
 
@@ -1759,7 +1790,11 @@ fn card_gpu_device(
                 ui,
                 "main_gpu",
                 ext_q,
-                &[i18n::t(Key::EnableMainGpu, lang), i18n::t(Key::LabelMainGpu, lang), "--main-gpu"],
+                &[
+                    i18n::t(Key::EnableMainGpu, lang),
+                    i18n::t(Key::LabelMainGpu, lang),
+                    "--main-gpu",
+                ],
                 &mut settings.enable_main_gpu,
                 &mut settings.main_gpu,
                 Key::EnableMainGpu,
@@ -1812,322 +1847,361 @@ fn card_kv_cache(
     pal: &Palette,
     card_w: f32,
 ) -> f32 {
-    let (r, _) = widgets::figma_card(
-        ui,
-        i18n::t(Key::SectionKvCache, lang),
-        pal,
-        card_w,
-        |ui| {
-            enable_chips_str(
+    let (r, _) = widgets::figma_card(ui, i18n::t(Key::SectionKvCache, lang), pal, card_w, |ui| {
+        enable_chips_str(
+            ui,
+            "load_mode",
+            ext_q,
+            &[
+                i18n::t(Key::EnableLoadMode, lang),
+                i18n::t(Key::LabelLoadMode, lang),
+                "--load-mode",
+            ],
+            &mut settings.enable_load_mode,
+            &mut settings.load_mode,
+            Key::EnableLoadMode,
+            Key::LabelLoadMode,
+            Some(Key::HelpLoadMode),
+            None,
+            &[
+                ("auto", i18n::t(Key::LoadModeAuto, lang)),
+                ("none", i18n::t(Key::LoadModeNone, lang)),
+                ("mmap", "mmap"),
+                ("mlock", "mlock"),
+                ("mmap+mlock", "mmap+mlock"),
+                ("dio", "dio"),
+            ],
+            pal,
+            lang,
+        );
+        enable_bool_sub(
+            ui,
+            "cache_prompt",
+            ext_q,
+            &[
+                i18n::t(Key::EnableCachePrompt, lang),
+                i18n::t(Key::CheckboxCachePrompt, lang),
+                "--cache-prompt",
+            ],
+            &mut settings.enable_cache_prompt,
+            &mut settings.cache_prompt,
+            Key::EnableCachePrompt,
+            Key::CheckboxCachePrompt,
+            Some(Key::HelpCachePrompt),
+            None,
+            pal,
+            lang,
+        );
+        enable_drag_num(
+            ui,
+            "cache_reuse",
+            ext_q,
+            &[
+                i18n::t(Key::EnableCacheReuse, lang),
+                i18n::t(Key::LabelCacheReuse, lang),
+                "--cache-reuse",
+            ],
+            &mut settings.enable_cache_reuse,
+            &mut settings.cache_reuse,
+            Key::EnableCacheReuse,
+            Key::LabelCacheReuse,
+            Some(Key::HelpCacheReuse),
+            None,
+            Some(Key::HintCacheReuseDisabled),
+            0..=65536,
+            64.0,
+            pal,
+            lang,
+        );
+        enable_bool_sub(
+            ui,
+            "context_shift",
+            ext_q,
+            &[
+                i18n::t(Key::EnableContextShift, lang),
+                i18n::t(Key::CheckboxContextShift, lang),
+                "--context-shift",
+            ],
+            &mut settings.enable_context_shift,
+            &mut settings.context_shift,
+            Key::EnableContextShift,
+            Key::CheckboxContextShift,
+            Some(Key::HelpContextShift),
+            None,
+            pal,
+            lang,
+        );
+        enable_drag_num(
+            ui,
+            "cache_ram",
+            ext_q,
+            &[
+                i18n::t(Key::AdvCacheRamEnable, lang),
+                i18n::t(Key::AdvCacheRam, lang),
+                "--cache-ram",
+            ],
+            &mut settings.cache_ram_enabled,
+            &mut settings.cache_ram,
+            Key::AdvCacheRamEnable,
+            Key::AdvCacheRam,
+            Some(Key::AdvCacheRamHint),
+            None,
+            Some(Key::AdvCacheRamValueHint),
+            -1..=1048576,
+            512.0,
+            pal,
+            lang,
+        );
+        plain_toggle(
+            ui,
+            "no_host",
+            ext_q,
+            &[i18n::t(Key::AdvNoHost, lang), "--no-host"],
+            &mut settings.no_host,
+            Key::AdvNoHost,
+            Some(Key::AdvNoHostHint),
+            None,
+            pal,
+            lang,
+        );
+        enable_bool_sub(
+            ui,
+            "kv_offload",
+            ext_q,
+            &[
+                i18n::t(Key::EnableKvOffload, lang),
+                i18n::t(Key::CheckboxKvOffload, lang),
+                "--kv-offload",
+            ],
+            &mut settings.enable_kv_offload,
+            &mut settings.kv_offload,
+            Key::EnableKvOffload,
+            Key::CheckboxKvOffload,
+            Some(Key::HelpKvOffload),
+            None,
+            pal,
+            lang,
+        );
+
+        if settings.llama_cpp_type_effective().is_kvmem() {
+            searchable(
                 ui,
-                "load_mode",
+                &[i18n::t(Key::LabelKvDtype, lang), "--kv-dtype"],
                 ext_q,
-                &[i18n::t(Key::EnableLoadMode, lang), i18n::t(Key::LabelLoadMode, lang), "--load-mode"],
-                &mut settings.enable_load_mode,
-                &mut settings.load_mode,
-                Key::EnableLoadMode,
-                Key::LabelLoadMode,
-                Some(Key::HelpLoadMode),
-                None,
+                pal,
+                |ui| {
+                    widgets::figma_field_header(
+                        ui,
+                        i18n::t(Key::LabelKvDtype, lang),
+                        Some(i18n::t(Key::HelpKvDtype, lang)),
+                        pal,
+                    );
+                    ui.add_space(6.0);
+                    let opts: Vec<(&str, bool)> = ["f16", "f32", "q8_0", "q5_0", "q4_0"]
+                        .into_iter()
+                        .map(|t| (t, settings.kv_dtype == t))
+                        .collect();
+                    if let Some(idx) =
+                        widgets::figma_chip_group(ui, ui.id().with("kv_dtype_chips"), &opts, pal)
+                    {
+                        settings.kv_dtype = opts[idx].0.to_string();
+                    }
+                },
+            );
+            ui.add_space(8.0);
+        } else {
+            searchable(
+                ui,
                 &[
-                    ("auto", i18n::t(Key::LoadModeAuto, lang)),
-                    ("none", i18n::t(Key::LoadModeNone, lang)),
-                    ("mmap", "mmap"),
-                    ("mlock", "mlock"),
-                    ("mmap+mlock", "mmap+mlock"),
-                    ("dio", "dio"),
+                    i18n::t(Key::CheckboxEnableCacheTypeKv, lang),
+                    i18n::t(Key::LabelCacheTypeK, lang),
+                    i18n::t(Key::LabelCacheTypeV, lang),
+                    "--cache-type-k",
+                    "--cache-type-v",
                 ],
-                pal,
-                lang,
-            );
-            enable_bool_sub(
-                ui,
-                "cache_prompt",
                 ext_q,
-                &[i18n::t(Key::EnableCachePrompt, lang), i18n::t(Key::CheckboxCachePrompt, lang), "--cache-prompt"],
-                &mut settings.enable_cache_prompt,
-                &mut settings.cache_prompt,
-                Key::EnableCachePrompt,
-                Key::CheckboxCachePrompt,
-                Some(Key::HelpCachePrompt),
-                None,
                 pal,
-                lang,
-            );
-            enable_drag_num(
-                ui,
-                "cache_reuse",
-                ext_q,
-                &[i18n::t(Key::EnableCacheReuse, lang), i18n::t(Key::LabelCacheReuse, lang), "--cache-reuse"],
-                &mut settings.enable_cache_reuse,
-                &mut settings.cache_reuse,
-                Key::EnableCacheReuse,
-                Key::LabelCacheReuse,
-                Some(Key::HelpCacheReuse),
-                None,
-                Some(Key::HintCacheReuseDisabled),
-                0..=65536,
-                64.0,
-                pal,
-                lang,
-            );
-            enable_bool_sub(
-                ui,
-                "context_shift",
-                ext_q,
-                &[i18n::t(Key::EnableContextShift, lang), i18n::t(Key::CheckboxContextShift, lang), "--context-shift"],
-                &mut settings.enable_context_shift,
-                &mut settings.context_shift,
-                Key::EnableContextShift,
-                Key::CheckboxContextShift,
-                Some(Key::HelpContextShift),
-                None,
-                pal,
-                lang,
-            );
-            enable_drag_num(
-                ui,
-                "cache_ram",
-                ext_q,
-                &[i18n::t(Key::AdvCacheRamEnable, lang), i18n::t(Key::AdvCacheRam, lang), "--cache-ram"],
-                &mut settings.cache_ram_enabled,
-                &mut settings.cache_ram,
-                Key::AdvCacheRamEnable,
-                Key::AdvCacheRam,
-                Some(Key::AdvCacheRamHint),
-                None,
-                Some(Key::AdvCacheRamValueHint),
-                -1..=1048576,
-                512.0,
-                pal,
-                lang,
-            );
-            plain_toggle(
-                ui,
-                "no_host",
-                ext_q,
-                &[i18n::t(Key::AdvNoHost, lang), "--no-host"],
-                &mut settings.no_host,
-                Key::AdvNoHost,
-                Some(Key::AdvNoHostHint),
-                None,
-                pal,
-                lang,
-            );
-            enable_bool_sub(
-                ui,
-                "kv_offload",
-                ext_q,
-                &[i18n::t(Key::EnableKvOffload, lang), i18n::t(Key::CheckboxKvOffload, lang), "--kv-offload"],
-                &mut settings.enable_kv_offload,
-                &mut settings.kv_offload,
-                Key::EnableKvOffload,
-                Key::CheckboxKvOffload,
-                Some(Key::HelpKvOffload),
-                None,
-                pal,
-                lang,
-            );
-
-            if settings.llama_cpp_type_effective().is_kvmem() {
-                searchable(
-                    ui,
-                    &[i18n::t(Key::LabelKvDtype, lang), "--kv-dtype"],
-                    ext_q,
-                    pal,
-                    |ui| {
-                        widgets::figma_field_header(
-                            ui,
-                            i18n::t(Key::LabelKvDtype, lang),
-                            Some(i18n::t(Key::HelpKvDtype, lang)),
-                            pal,
-                        );
-                        ui.add_space(6.0);
-                        let opts: Vec<(&str, bool)> = ["f16", "f32", "q8_0", "q5_0", "q4_0"]
-                            .into_iter()
-                            .map(|t| (t, settings.kv_dtype == t))
-                            .collect();
-                        if let Some(idx) =
-                            widgets::figma_chip_group(ui, ui.id().with("kv_dtype_chips"), &opts, pal)
-                        {
-                            settings.kv_dtype = opts[idx].0.to_string();
-                        }
-                    },
-                );
-                ui.add_space(8.0);
-            } else {
-                searchable(
-                    ui,
-                    &[
+                |ui| {
+                    widgets::figma_toggle_row(
+                        ui,
+                        ui.id().with("en_cache_type_kv"),
+                        &mut settings.enable_cache_type_kv,
                         i18n::t(Key::CheckboxEnableCacheTypeKv, lang),
-                        i18n::t(Key::LabelCacheTypeK, lang),
-                        i18n::t(Key::LabelCacheTypeV, lang),
-                        "--cache-type-k",
-                        "--cache-type-v",
-                    ],
-                    ext_q,
-                    pal,
-                    |ui| {
-                        widgets::figma_toggle_row(
-                            ui,
-                            ui.id().with("en_cache_type_kv"),
-                            &mut settings.enable_cache_type_kv,
-                            i18n::t(Key::CheckboxEnableCacheTypeKv, lang),
-                            Some(i18n::t(Key::HelpEnableCacheTypeKv, lang)),
-                            pal,
-                        );
-                        if settings.enable_cache_type_kv {
-                            let kv_types = [
-                                "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl",
-                                "q5_0", "q5_1", "turbo2", "turbo3", "turbo4",
-                            ];
-                            let labels: Vec<String> = kv_types.iter().map(|t| disp_quant_type(t)).collect();
-                            ui.add_space(6.0);
-                            ui.indent("cache_kv_ind", |ui| {
-                                widgets::figma_field_header(
-                                    ui,
-                                    i18n::t(Key::LabelCacheTypeK, lang),
-                                    Some(i18n::t(Key::HelpCacheTypeK, lang)),
-                                    pal,
-                                );
-                                ui.add_space(4.0);
-                                let k_chips: Vec<(&str, bool)> = kv_types
-                                    .iter()
-                                    .zip(labels.iter())
-                                    .map(|(t, l)| (l.as_str(), settings.cache_type_k == *t))
-                                    .collect();
-                                if let Some(idx) = widgets::figma_chip_group(
-                                    ui,
-                                    ui.id().with("cache_type_k"),
-                                    &k_chips,
-                                    pal,
-                                ) {
-                                    settings.cache_type_k = kv_types[idx].to_string();
-                                }
-                                ui.add_space(8.0);
-                                widgets::figma_field_header(
-                                    ui,
-                                    i18n::t(Key::LabelCacheTypeV, lang),
-                                    Some(i18n::t(Key::HelpCacheTypeV, lang)),
-                                    pal,
-                                );
-                                ui.add_space(4.0);
-                                let v_chips: Vec<(&str, bool)> = kv_types
-                                    .iter()
-                                    .zip(labels.iter())
-                                    .map(|(t, l)| (l.as_str(), settings.cache_type_v == *t))
-                                    .collect();
-                                if let Some(idx) = widgets::figma_chip_group(
-                                    ui,
-                                    ui.id().with("cache_type_v"),
-                                    &v_chips,
-                                    pal,
-                                ) {
-                                    settings.cache_type_v = kv_types[idx].to_string();
-                                }
-                            });
-                        }
-                    },
-                );
-                ui.add_space(8.0);
-            }
+                        Some(i18n::t(Key::HelpEnableCacheTypeKv, lang)),
+                        pal,
+                    );
+                    if settings.enable_cache_type_kv {
+                        let kv_types = [
+                            "f32", "f16", "bf16", "f8_e4m3", "q8_0", "q4_0", "q4_1", "iq4_nl",
+                            "q5_0", "q5_1", "turbo2", "turbo3", "turbo4",
+                        ];
+                        let labels: Vec<String> =
+                            kv_types.iter().map(|t| disp_quant_type(t)).collect();
+                        ui.add_space(6.0);
+                        ui.indent("cache_kv_ind", |ui| {
+                            widgets::figma_field_header(
+                                ui,
+                                i18n::t(Key::LabelCacheTypeK, lang),
+                                Some(i18n::t(Key::HelpCacheTypeK, lang)),
+                                pal,
+                            );
+                            ui.add_space(4.0);
+                            let k_chips: Vec<(&str, bool)> = kv_types
+                                .iter()
+                                .zip(labels.iter())
+                                .map(|(t, l)| (l.as_str(), settings.cache_type_k == *t))
+                                .collect();
+                            if let Some(idx) = widgets::figma_chip_group(
+                                ui,
+                                ui.id().with("cache_type_k"),
+                                &k_chips,
+                                pal,
+                            ) {
+                                settings.cache_type_k = kv_types[idx].to_string();
+                            }
+                            ui.add_space(8.0);
+                            widgets::figma_field_header(
+                                ui,
+                                i18n::t(Key::LabelCacheTypeV, lang),
+                                Some(i18n::t(Key::HelpCacheTypeV, lang)),
+                                pal,
+                            );
+                            ui.add_space(4.0);
+                            let v_chips: Vec<(&str, bool)> = kv_types
+                                .iter()
+                                .zip(labels.iter())
+                                .map(|(t, l)| (l.as_str(), settings.cache_type_v == *t))
+                                .collect();
+                            if let Some(idx) = widgets::figma_chip_group(
+                                ui,
+                                ui.id().with("cache_type_v"),
+                                &v_chips,
+                                pal,
+                            ) {
+                                settings.cache_type_v = kv_types[idx].to_string();
+                            }
+                        });
+                    }
+                },
+            );
+            ui.add_space(8.0);
+        }
 
-            enable_bool_sub(
-                ui,
-                "kv_unified",
-                ext_q,
-                &[i18n::t(Key::EnableKvUnified, lang), i18n::t(Key::CheckboxKvUnified, lang), "--kv-unified"],
-                &mut settings.enable_kv_unified,
-                &mut settings.kv_unified,
-                Key::EnableKvUnified,
-                Key::CheckboxKvUnified,
-                Some(Key::HelpKvUnified),
-                None,
-                pal,
-                lang,
-            );
-            plain_toggle(
-                ui,
-                "swa_full",
-                ext_q,
-                &[i18n::t(Key::CheckboxSwaFull, lang), "--swa-full"],
-                &mut settings.swa_full,
-                Key::CheckboxSwaFull,
-                Some(Key::HelpSwaFull),
-                None,
-                pal,
-                lang,
-            );
-            enable_drag_num(
-                ui,
-                "moe_cache_mib",
-                ext_q,
-                &[i18n::t(Key::EnableMoeCacheMib, lang), i18n::t(Key::LabelMoeCacheMib, lang), "--moe-cache-mib"],
-                &mut settings.enable_moe_cache_mib,
-                &mut settings.moe_cache_mib,
-                Key::EnableMoeCacheMib,
-                Key::LabelMoeCacheMib,
-                Some(Key::HelpMoeCacheMib),
-                Some("MiB"),
-                None,
-                0.0..=65536.0,
-                1.0,
-                pal,
-                lang,
-            );
-            enable_drag_num(
-                ui,
-                "moe_cache_cpu_share",
-                ext_q,
-                &[i18n::t(Key::EnableMoeCacheCpuShare, lang), i18n::t(Key::LabelMoeCacheCpuShare, lang), "--moe-cache-cpu-share"],
-                &mut settings.enable_moe_cache_cpu_share,
-                &mut settings.moe_cache_cpu_share,
-                Key::EnableMoeCacheCpuShare,
-                Key::LabelMoeCacheCpuShare,
-                Some(Key::HelpMoeCacheCpuShare),
-                None,
-                None,
-                0.0..=1.0,
-                0.01,
-                pal,
-                lang,
-            );
-            enable_drag_num(
-                ui,
-                "ctx_checkpoints",
-                ext_q,
-                &[i18n::t(Key::EnableCtxCheckpoints, lang), i18n::t(Key::LabelCtxCheckpoints, lang), "--ctx-checkpoints"],
-                &mut settings.enable_ctx_checkpoints,
-                &mut settings.ctx_checkpoints,
-                Key::EnableCtxCheckpoints,
-                Key::LabelCtxCheckpoints,
-                Some(Key::HelpCtxCheckpoints),
-                None,
-                None,
-                1..=256,
-                1.0,
-                pal,
-                lang,
-            );
-            enable_drag_num(
-                ui,
-                "checkpoint_min_step",
-                ext_q,
-                &[i18n::t(Key::EnableCheckpointMinStep, lang), i18n::t(Key::LabelCheckpointMinStep, lang), "--checkpoint-min-step"],
-                &mut settings.enable_checkpoint_min_step,
-                &mut settings.checkpoint_min_step,
-                Key::EnableCheckpointMinStep,
-                Key::LabelCheckpointMinStep,
-                Some(Key::HelpCheckpointMinStep),
-                None,
-                None,
-                0..=8192,
-                64.0,
-                pal,
-                lang,
-            );
-        },
-    );
+        enable_bool_sub(
+            ui,
+            "kv_unified",
+            ext_q,
+            &[
+                i18n::t(Key::EnableKvUnified, lang),
+                i18n::t(Key::CheckboxKvUnified, lang),
+                "--kv-unified",
+            ],
+            &mut settings.enable_kv_unified,
+            &mut settings.kv_unified,
+            Key::EnableKvUnified,
+            Key::CheckboxKvUnified,
+            Some(Key::HelpKvUnified),
+            None,
+            pal,
+            lang,
+        );
+        plain_toggle(
+            ui,
+            "swa_full",
+            ext_q,
+            &[i18n::t(Key::CheckboxSwaFull, lang), "--swa-full"],
+            &mut settings.swa_full,
+            Key::CheckboxSwaFull,
+            Some(Key::HelpSwaFull),
+            None,
+            pal,
+            lang,
+        );
+        enable_drag_num(
+            ui,
+            "moe_cache_mib",
+            ext_q,
+            &[
+                i18n::t(Key::EnableMoeCacheMib, lang),
+                i18n::t(Key::LabelMoeCacheMib, lang),
+                "--moe-cache-mib",
+            ],
+            &mut settings.enable_moe_cache_mib,
+            &mut settings.moe_cache_mib,
+            Key::EnableMoeCacheMib,
+            Key::LabelMoeCacheMib,
+            Some(Key::HelpMoeCacheMib),
+            Some("MiB"),
+            None,
+            0.0..=65536.0,
+            1.0,
+            pal,
+            lang,
+        );
+        enable_drag_num(
+            ui,
+            "moe_cache_cpu_share",
+            ext_q,
+            &[
+                i18n::t(Key::EnableMoeCacheCpuShare, lang),
+                i18n::t(Key::LabelMoeCacheCpuShare, lang),
+                "--moe-cache-cpu-share",
+            ],
+            &mut settings.enable_moe_cache_cpu_share,
+            &mut settings.moe_cache_cpu_share,
+            Key::EnableMoeCacheCpuShare,
+            Key::LabelMoeCacheCpuShare,
+            Some(Key::HelpMoeCacheCpuShare),
+            None,
+            None,
+            0.0..=1.0,
+            0.01,
+            pal,
+            lang,
+        );
+        enable_drag_num(
+            ui,
+            "ctx_checkpoints",
+            ext_q,
+            &[
+                i18n::t(Key::EnableCtxCheckpoints, lang),
+                i18n::t(Key::LabelCtxCheckpoints, lang),
+                "--ctx-checkpoints",
+            ],
+            &mut settings.enable_ctx_checkpoints,
+            &mut settings.ctx_checkpoints,
+            Key::EnableCtxCheckpoints,
+            Key::LabelCtxCheckpoints,
+            Some(Key::HelpCtxCheckpoints),
+            None,
+            None,
+            1..=256,
+            1.0,
+            pal,
+            lang,
+        );
+        enable_drag_num(
+            ui,
+            "checkpoint_min_step",
+            ext_q,
+            &[
+                i18n::t(Key::EnableCheckpointMinStep, lang),
+                i18n::t(Key::LabelCheckpointMinStep, lang),
+                "--checkpoint-min-step",
+            ],
+            &mut settings.enable_checkpoint_min_step,
+            &mut settings.checkpoint_min_step,
+            Key::EnableCheckpointMinStep,
+            Key::LabelCheckpointMinStep,
+            Some(Key::HelpCheckpointMinStep),
+            None,
+            None,
+            0..=8192,
+            64.0,
+            pal,
+            lang,
+        );
+    });
     r.min.y
 }
 
@@ -2140,307 +2214,312 @@ fn card_kvmem(
     card_w: f32,
     inner_w: f32,
 ) -> f32 {
-    let (r, _) = widgets::figma_card(
-        ui,
-        i18n::t(Key::SectionKvmem, lang),
-        pal,
-        card_w,
-        |ui| {
-            plain_toggle(
-                ui,
-                "kvmem_enabled",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemEnabled, lang), "--kvmem"],
-                &mut settings.kvmem_enabled,
-                Key::LabelKvmemEnabled,
-                Some(Key::HelpKvmemEnabled),
-                None,
-                pal,
-                lang,
-            );
-            plain_toggle(
-                ui,
-                "kvmem_trace",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemTrace, lang), "--kvmem-trace"],
-                &mut settings.kvmem_trace,
-                Key::LabelKvmemTrace,
-                Some(Key::HelpKvmemTrace),
-                None,
-                pal,
-                lang,
-            );
-            if !settings.kvmem_enabled {
-                return;
-            }
-            ui.add_space(6.0);
-            ui.separator();
-            ui.add_space(10.0);
+    let (r, _) = widgets::figma_card(ui, i18n::t(Key::SectionKvmem, lang), pal, card_w, |ui| {
+        plain_toggle(
+            ui,
+            "kvmem_enabled",
+            ext_q,
+            &[i18n::t(Key::LabelKvmemEnabled, lang), "--kvmem"],
+            &mut settings.kvmem_enabled,
+            Key::LabelKvmemEnabled,
+            Some(Key::HelpKvmemEnabled),
+            None,
+            pal,
+            lang,
+        );
+        plain_toggle(
+            ui,
+            "kvmem_trace",
+            ext_q,
+            &[i18n::t(Key::LabelKvmemTrace, lang), "--kvmem-trace"],
+            &mut settings.kvmem_trace,
+            Key::LabelKvmemTrace,
+            Some(Key::HelpKvmemTrace),
+            None,
+            pal,
+            lang,
+        );
+        if !settings.kvmem_enabled {
+            return;
+        }
+        ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(10.0);
 
-            plain_drag_num(
-                ui,
-                "kvmem_budget",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemBudget, lang), "--kvmem-budget"],
-                &mut settings.kvmem_budget,
-                Key::LabelKvmemBudget,
-                Some(Key::HelpKvmemBudget),
-                None,
-                0..=1048576,
-                256.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "kvmem_block_tokens",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemBlockTokens, lang), "--kvmem-block-tokens"],
-                &mut settings.kvmem_block_tokens,
-                Key::LabelKvmemBlockTokens,
-                Some(Key::HelpKvmemBlockTokens),
-                None,
-                16..=8192,
-                16.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "kvmem_sink_tokens",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemSinkTokens, lang), "--kvmem-sink-tokens"],
-                &mut settings.kvmem_sink_tokens,
-                Key::LabelKvmemSinkTokens,
-                Some(Key::HelpKvmemSinkTokens),
-                None,
-                0..=1048576,
-                128.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "kvmem_gen_reserve",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemGenReserve, lang), "--kvmem-gen-reserve"],
-                &mut settings.kvmem_gen_reserve,
-                Key::LabelKvmemGenReserve,
-                Some(Key::HelpKvmemGenReserve),
-                None,
-                0..=65536,
-                16.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "kvmem_gpu_ratio",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemGpuRatio, lang), "--kvmem-gpu-ratio"],
-                &mut settings.kvmem_gpu_ratio,
-                Key::LabelKvmemGpuRatio,
-                Some(Key::HelpKvmemGpuRatio),
-                None,
-                0.0..=1.0,
-                0.01,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "kvmem_cpu_gb",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemCpuGb, lang), "--kvmem-cpu-gb"],
-                &mut settings.kvmem_cpu_gb,
-                Key::LabelKvmemCpuGb,
-                Some(Key::HelpKvmemCpuGb),
-                None,
-                0.0..=1024.0,
-                1.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "kvmem_recent_tokens",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemRecentTokens, lang), "--kvmem-recent-tokens"],
-                &mut settings.kvmem_recent_tokens,
-                Key::LabelKvmemRecentTokens,
-                Some(Key::HelpKvmemRecentTokens),
-                None,
-                0..=1048576,
-                128.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "kvmem_query_last",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemQueryLast, lang), "--kvmem-query-last"],
-                &mut settings.kvmem_query_last,
-                Key::LabelKvmemQueryLast,
-                Some(Key::HelpKvmemQueryLast),
-                None,
-                0..=4096,
-                8.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "kvmem_query_max_tokens",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemQueryMaxTokens, lang), "--kvmem-query-max-tokens"],
-                &mut settings.kvmem_query_max_tokens,
-                Key::LabelKvmemQueryMaxTokens,
-                Some(Key::HelpKvmemQueryMaxTokens),
-                None,
-                0..=65536,
-                16.0,
-                pal,
-                lang,
-            );
+        plain_drag_num(
+            ui,
+            "kvmem_budget",
+            ext_q,
+            &[i18n::t(Key::LabelKvmemBudget, lang), "--kvmem-budget"],
+            &mut settings.kvmem_budget,
+            Key::LabelKvmemBudget,
+            Some(Key::HelpKvmemBudget),
+            None,
+            0..=1048576,
+            256.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "kvmem_block_tokens",
+            ext_q,
+            &[
+                i18n::t(Key::LabelKvmemBlockTokens, lang),
+                "--kvmem-block-tokens",
+            ],
+            &mut settings.kvmem_block_tokens,
+            Key::LabelKvmemBlockTokens,
+            Some(Key::HelpKvmemBlockTokens),
+            None,
+            16..=8192,
+            16.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "kvmem_sink_tokens",
+            ext_q,
+            &[
+                i18n::t(Key::LabelKvmemSinkTokens, lang),
+                "--kvmem-sink-tokens",
+            ],
+            &mut settings.kvmem_sink_tokens,
+            Key::LabelKvmemSinkTokens,
+            Some(Key::HelpKvmemSinkTokens),
+            None,
+            0..=1048576,
+            128.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "kvmem_gen_reserve",
+            ext_q,
+            &[
+                i18n::t(Key::LabelKvmemGenReserve, lang),
+                "--kvmem-gen-reserve",
+            ],
+            &mut settings.kvmem_gen_reserve,
+            Key::LabelKvmemGenReserve,
+            Some(Key::HelpKvmemGenReserve),
+            None,
+            0..=65536,
+            16.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "kvmem_gpu_ratio",
+            ext_q,
+            &[i18n::t(Key::LabelKvmemGpuRatio, lang), "--kvmem-gpu-ratio"],
+            &mut settings.kvmem_gpu_ratio,
+            Key::LabelKvmemGpuRatio,
+            Some(Key::HelpKvmemGpuRatio),
+            None,
+            0.0..=1.0,
+            0.01,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "kvmem_cpu_gb",
+            ext_q,
+            &[i18n::t(Key::LabelKvmemCpuGb, lang), "--kvmem-cpu-gb"],
+            &mut settings.kvmem_cpu_gb,
+            Key::LabelKvmemCpuGb,
+            Some(Key::HelpKvmemCpuGb),
+            None,
+            0.0..=1024.0,
+            1.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "kvmem_recent_tokens",
+            ext_q,
+            &[
+                i18n::t(Key::LabelKvmemRecentTokens, lang),
+                "--kvmem-recent-tokens",
+            ],
+            &mut settings.kvmem_recent_tokens,
+            Key::LabelKvmemRecentTokens,
+            Some(Key::HelpKvmemRecentTokens),
+            None,
+            0..=1048576,
+            128.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "kvmem_query_last",
+            ext_q,
+            &[
+                i18n::t(Key::LabelKvmemQueryLast, lang),
+                "--kvmem-query-last",
+            ],
+            &mut settings.kvmem_query_last,
+            Key::LabelKvmemQueryLast,
+            Some(Key::HelpKvmemQueryLast),
+            None,
+            0..=4096,
+            8.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "kvmem_query_max_tokens",
+            ext_q,
+            &[
+                i18n::t(Key::LabelKvmemQueryMaxTokens, lang),
+                "--kvmem-query-max-tokens",
+            ],
+            &mut settings.kvmem_query_max_tokens,
+            Key::LabelKvmemQueryMaxTokens,
+            Some(Key::HelpKvmemQueryMaxTokens),
+            None,
+            0..=65536,
+            16.0,
+            pal,
+            lang,
+        );
 
-            for (salt, cur, lk, hk, flag, vals) in [
-                (
-                    "kvmem_method",
-                    &mut settings.kvmem_method,
-                    Key::LabelKvmemMethod,
-                    Key::HelpKvmemMethod,
-                    "--kvmem-method",
-                    &["retrieval", "recency"][..],
-                ),
-                (
-                    "kvmem_query_replay",
-                    &mut settings.kvmem_query_replay,
-                    Key::LabelKvmemQueryReplay,
-                    Key::HelpKvmemQueryReplay,
-                    "--kvmem-query-replay",
-                    &["auto", "legacy"][..],
-                ),
-                (
-                    "kvmem_query_policy",
-                    &mut settings.kvmem_query_policy,
-                    Key::LabelKvmemQueryPolicy,
-                    Key::HelpKvmemQueryPolicy,
-                    "--kvmem-query-policy",
-                    &["user", "legacy"][..],
-                ),
-                (
-                    "kvmem_mtp_state",
-                    &mut settings.kvmem_mtp_state,
-                    Key::LabelKvmemMtpState,
-                    Key::HelpKvmemMtpState,
-                    "--kvmem-mtp-state",
-                    &["auto", "replay", "snapshots"][..],
-                ),
-            ] {
-                searchable(ui, &[i18n::t(lk, lang), flag], ext_q, pal, |ui| {
-                    widgets::figma_field_header(
+        for (salt, cur, lk, hk, flag, vals) in [
+            (
+                "kvmem_method",
+                &mut settings.kvmem_method,
+                Key::LabelKvmemMethod,
+                Key::HelpKvmemMethod,
+                "--kvmem-method",
+                &["retrieval", "recency"][..],
+            ),
+            (
+                "kvmem_query_replay",
+                &mut settings.kvmem_query_replay,
+                Key::LabelKvmemQueryReplay,
+                Key::HelpKvmemQueryReplay,
+                "--kvmem-query-replay",
+                &["auto", "legacy"][..],
+            ),
+            (
+                "kvmem_query_policy",
+                &mut settings.kvmem_query_policy,
+                Key::LabelKvmemQueryPolicy,
+                Key::HelpKvmemQueryPolicy,
+                "--kvmem-query-policy",
+                &["user", "legacy"][..],
+            ),
+            (
+                "kvmem_mtp_state",
+                &mut settings.kvmem_mtp_state,
+                Key::LabelKvmemMtpState,
+                Key::HelpKvmemMtpState,
+                "--kvmem-mtp-state",
+                &["auto", "replay", "snapshots"][..],
+            ),
+        ] {
+            searchable(ui, &[i18n::t(lk, lang), flag], ext_q, pal, |ui| {
+                widgets::figma_field_header(ui, i18n::t(lk, lang), Some(i18n::t(hk, lang)), pal);
+                ui.add_space(4.0);
+                let chips: Vec<(&str, bool)> = vals.iter().map(|&v| (v, *cur == v)).collect();
+                if let Some(idx) = widgets::figma_chip_group(ui, ui.id().with(salt), &chips, pal) {
+                    *cur = vals[idx].to_string();
+                }
+            });
+            ui.add_space(8.0);
+        }
+
+        plain_drag_num(
+            ui,
+            "kvmem_nvme_gb",
+            ext_q,
+            &[i18n::t(Key::LabelKvmemNvmeGb, lang), "--kvmem-nvme-gb"],
+            &mut settings.kvmem_nvme_gb,
+            Key::LabelKvmemNvmeGb,
+            Some(Key::HelpKvmemNvmeGb),
+            None,
+            0.0..=4096.0,
+            1.0,
+            pal,
+            lang,
+        );
+        searchable(
+            ui,
+            &[i18n::t(Key::LabelKvmemNvmeDir, lang), "--kvmem-nvme-dir"],
+            ext_q,
+            pal,
+            |ui| {
+                widgets::figma_field_header(
+                    ui,
+                    i18n::t(Key::LabelKvmemNvmeDir, lang),
+                    Some(i18n::t(Key::HelpKvmemNvmeDir, lang)),
+                    pal,
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    widgets::figma_input_box(
                         ui,
-                        i18n::t(lk, lang),
-                        Some(i18n::t(hk, lang)),
+                        ui.id().with("kvmem_nvme_dir_in"),
+                        &mut settings.kvmem_nvme_dir,
+                        (inner_w - 110.0).max(160.0),
+                        "",
                         pal,
                     );
-                    ui.add_space(4.0);
-                    let chips: Vec<(&str, bool)> = vals.iter().map(|&v| (v, *cur == v)).collect();
-                    if let Some(idx) =
-                        widgets::figma_chip_group(ui, ui.id().with(salt), &chips, pal)
+                    if widgets::figma_auto_pill(
+                        ui,
+                        ui.id().with("kvmem_nvme_dir_browse"),
+                        i18n::t(Key::BtnBrowse, lang),
+                        false,
+                        true,
+                        pal,
+                    )
+                    .clicked()
                     {
-                        *cur = vals[idx].to_string();
+                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                            settings.kvmem_nvme_dir = path.to_string_lossy().to_string();
+                        }
                     }
                 });
-                ui.add_space(8.0);
-            }
+            },
+        );
+        ui.add_space(8.0);
 
-            plain_drag_num(
-                ui,
-                "kvmem_nvme_gb",
-                ext_q,
-                &[i18n::t(Key::LabelKvmemNvmeGb, lang), "--kvmem-nvme-gb"],
-                &mut settings.kvmem_nvme_gb,
-                Key::LabelKvmemNvmeGb,
-                Some(Key::HelpKvmemNvmeGb),
-                None,
-                0.0..=4096.0,
-                1.0,
-                pal,
-                lang,
-            );
-            searchable(
-                ui,
-                &[i18n::t(Key::LabelKvmemNvmeDir, lang), "--kvmem-nvme-dir"],
-                ext_q,
-                pal,
-                |ui| {
-                    widgets::figma_field_header(
-                        ui,
-                        i18n::t(Key::LabelKvmemNvmeDir, lang),
-                        Some(i18n::t(Key::HelpKvmemNvmeDir, lang)),
-                        pal,
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        widgets::figma_input_box(
-                            ui,
-                            ui.id().with("kvmem_nvme_dir_in"),
-                            &mut settings.kvmem_nvme_dir,
-                            (inner_w - 110.0).max(160.0),
-                            "",
-                            pal,
-                        );
-                        if widgets::figma_auto_pill(
-                            ui,
-                            ui.id().with("kvmem_nvme_dir_browse"),
-                            i18n::t(Key::BtnBrowse, lang),
-                            false,
-                            true,
-                            pal,
-                        )
-                        .clicked()
-                        {
-                            if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                                settings.kvmem_nvme_dir = path.to_string_lossy().to_string();
-                            }
-                        }
-                    });
-                },
-            );
-            ui.add_space(8.0);
+        plain_toggle(
+            ui,
+            "kvmem_harvest_v",
+            ext_q,
+            &[i18n::t(Key::LabelKvmemHarvestV, lang), "--kvmem-harvest-v"],
+            &mut settings.kvmem_harvest_v,
+            Key::LabelKvmemHarvestV,
+            Some(Key::HelpKvmemHarvestV),
+            None,
+            pal,
+            lang,
+        );
 
+        ui.add_enabled_ui(settings.kvmem_nvme_gb > 0.0, |ui| {
             plain_toggle(
                 ui,
-                "kvmem_harvest_v",
+                "kvmem_raw_k_nvme",
                 ext_q,
-                &[i18n::t(Key::LabelKvmemHarvestV, lang), "--kvmem-harvest-v"],
-                &mut settings.kvmem_harvest_v,
-                Key::LabelKvmemHarvestV,
-                Some(Key::HelpKvmemHarvestV),
+                &[i18n::t(Key::LabelKvmemRawKNvme, lang), "--kvmem-raw-k-nvme"],
+                &mut settings.kvmem_raw_k_nvme,
+                Key::LabelKvmemRawKNvme,
+                Some(Key::HelpKvmemRawKNvme),
                 None,
                 pal,
                 lang,
             );
-
-            ui.add_enabled_ui(settings.kvmem_nvme_gb > 0.0, |ui| {
-                plain_toggle(
-                    ui,
-                    "kvmem_raw_k_nvme",
-                    ext_q,
-                    &[i18n::t(Key::LabelKvmemRawKNvme, lang), "--kvmem-raw-k-nvme"],
-                    &mut settings.kvmem_raw_k_nvme,
-                    Key::LabelKvmemRawKNvme,
-                    Some(Key::HelpKvmemRawKNvme),
-                    None,
-                    pal,
-                    lang,
-                );
-            });
-        },
-    );
+        });
+    });
     r.min.y
 }
 
@@ -2536,7 +2615,10 @@ fn card_spec_decoding(
                     ui,
                     "spec_draft_n_max",
                     ext_q,
-                    &[i18n::t(Key::EnableSpecDraftNMax, lang), "--spec-draft-n-max"],
+                    &[
+                        i18n::t(Key::EnableSpecDraftNMax, lang),
+                        "--spec-draft-n-max",
+                    ],
                     &mut settings.enable_spec_draft_n_max,
                     &mut settings.spec_draft_n_max,
                     Key::EnableSpecDraftNMax,
@@ -2553,7 +2635,10 @@ fn card_spec_decoding(
                     ui,
                     "spec_draft_n_min",
                     ext_q,
-                    &[i18n::t(Key::EnableSpecDraftNMin, lang), "--spec-draft-n-min"],
+                    &[
+                        i18n::t(Key::EnableSpecDraftNMin, lang),
+                        "--spec-draft-n-min",
+                    ],
                     &mut settings.enable_spec_draft_n_min,
                     &mut settings.spec_draft_n_min,
                     Key::EnableSpecDraftNMin,
@@ -2570,7 +2655,10 @@ fn card_spec_decoding(
                     ui,
                     "spec_draft_p_min",
                     ext_q,
-                    &[i18n::t(Key::EnableSpecDraftPMin, lang), "--spec-draft-p-min"],
+                    &[
+                        i18n::t(Key::EnableSpecDraftPMin, lang),
+                        "--spec-draft-p-min",
+                    ],
                     &mut settings.enable_spec_draft_p_min,
                     &mut settings.spec_draft_p_min,
                     Key::EnableSpecDraftPMin,
@@ -2585,7 +2673,10 @@ fn card_spec_decoding(
                     ui,
                     "spec_draft_p_split",
                     ext_q,
-                    &[i18n::t(Key::EnableSpecDraftPSplit, lang), "--spec-draft-p-split"],
+                    &[
+                        i18n::t(Key::EnableSpecDraftPSplit, lang),
+                        "--spec-draft-p-split",
+                    ],
                     &mut settings.enable_spec_draft_p_split,
                     &mut settings.spec_draft_p_split,
                     Key::EnableSpecDraftPSplit,
@@ -2600,7 +2691,10 @@ fn card_spec_decoding(
                     ui,
                     "spec_draft_n_ubatch",
                     ext_q,
-                    &[i18n::t(Key::EnableSpecDraftNUbatch, lang), "--spec-draft-n-ubatch"],
+                    &[
+                        i18n::t(Key::EnableSpecDraftNUbatch, lang),
+                        "--spec-draft-n-ubatch",
+                    ],
                     &mut settings.enable_spec_draft_n_ubatch,
                     &mut settings.spec_draft_n_ubatch,
                     Key::EnableSpecDraftNUbatch,
@@ -2617,7 +2711,10 @@ fn card_spec_decoding(
                     ui,
                     "spec_draft_sampling",
                     ext_q,
-                    &[i18n::t(Key::EnableSpecDraftSampling, lang), "--spec-draft-sampling"],
+                    &[
+                        i18n::t(Key::EnableSpecDraftSampling, lang),
+                        "--spec-draft-sampling",
+                    ],
                     &mut settings.enable_spec_draft_sampling,
                     &mut settings.spec_draft_sampling,
                     Key::EnableSpecDraftSampling,
@@ -2675,7 +2772,10 @@ fn card_spec_decoding(
                         ui,
                         "spec_draft_type_k",
                         ext_q,
-                        &[i18n::t(Key::LabelSpecDraftTypeK, lang), "--spec-draft-type-k"],
+                        &[
+                            i18n::t(Key::LabelSpecDraftTypeK, lang),
+                            "--spec-draft-type-k",
+                        ],
                         &mut settings.enable_spec_draft_type_k,
                         &mut settings.spec_draft_type_k,
                         Key::LabelSpecDraftTypeK,
@@ -2690,7 +2790,10 @@ fn card_spec_decoding(
                         ui,
                         "spec_draft_type_v",
                         ext_q,
-                        &[i18n::t(Key::LabelSpecDraftTypeV, lang), "--spec-draft-type-v"],
+                        &[
+                            i18n::t(Key::LabelSpecDraftTypeV, lang),
+                            "--spec-draft-type-v",
+                        ],
                         &mut settings.enable_spec_draft_type_v,
                         &mut settings.spec_draft_type_v,
                         Key::LabelSpecDraftTypeV,
@@ -2850,208 +2953,218 @@ fn card_multimodal(
     card_w: f32,
     inner_w: f32,
 ) -> f32 {
-    let (r, _) = widgets::figma_card(
-        ui,
-        i18n::t(Key::Multimodal, lang),
-        pal,
-        card_w,
-        |ui| {
-            enable_chips_str(
-                ui,
-                "mmproj_auto",
-                ext_q,
-                &[i18n::t(Key::EnableMmprojAuto, lang), i18n::t(Key::LabelMmprojAuto, lang), "--mmproj-auto"],
-                &mut settings.enable_mmproj_auto,
-                &mut settings.mmproj_auto,
-                Key::EnableMmprojAuto,
-                Key::LabelMmprojAuto,
-                Some(Key::HelpMmprojAuto),
-                None,
-                &[
-                    ("auto", i18n::t(Key::MmprojAuto, lang)),
-                    ("no-mmproj", i18n::t(Key::MmprojOff, lang)),
-                    ("no-mmproj-auto", i18n::t(Key::MmprojNoAuto, lang)),
-                ],
-                pal,
-                lang,
-            );
+    let (r, _) = widgets::figma_card(ui, i18n::t(Key::Multimodal, lang), pal, card_w, |ui| {
+        enable_chips_str(
+            ui,
+            "mmproj_auto",
+            ext_q,
+            &[
+                i18n::t(Key::EnableMmprojAuto, lang),
+                i18n::t(Key::LabelMmprojAuto, lang),
+                "--mmproj-auto",
+            ],
+            &mut settings.enable_mmproj_auto,
+            &mut settings.mmproj_auto,
+            Key::EnableMmprojAuto,
+            Key::LabelMmprojAuto,
+            Some(Key::HelpMmprojAuto),
+            None,
+            &[
+                ("auto", i18n::t(Key::MmprojAuto, lang)),
+                ("no-mmproj", i18n::t(Key::MmprojOff, lang)),
+                ("no-mmproj-auto", i18n::t(Key::MmprojNoAuto, lang)),
+            ],
+            pal,
+            lang,
+        );
 
-            // --mmproj-offload
-            searchable(
-                ui,
-                &[i18n::t(Key::EnableMmprojOffload, lang), i18n::t(Key::LabelMmprojOffload, lang)],
-                ext_q,
-                pal,
-                |ui| {
-                    widgets::figma_toggle_row(
-                        ui,
-                        ui.id().with("en_mmproj_offload"),
-                        &mut settings.enable_mmproj_offload,
-                        i18n::t(Key::EnableMmprojOffload, lang),
-                        Some(i18n::t(Key::HelpMmprojOffload, lang)),
-                        pal,
-                    );
-                    if settings.enable_mmproj_offload {
-                        ui.add_space(6.0);
-                        ui.indent("mmproj_offload_ind", |ui| {
-                            let opts = [
-                                (i18n::t(Key::MmprojOffloadOn, lang), settings.mmproj_offload),
-                                (i18n::t(Key::MmprojOffloadOff, lang), !settings.mmproj_offload),
-                            ];
-                            if let Some(idx) = widgets::figma_chip_group(
-                                ui,
-                                ui.id().with("mmproj_offload_chips"),
-                                &opts,
-                                pal,
-                            ) {
-                                settings.mmproj_offload = idx == 0;
-                            }
-                        });
-                    }
-                },
-            );
-            ui.add_space(8.0);
-
-            plain_text_row(
-                ui,
-                "mmproj_device",
-                ext_q,
-                &[i18n::t(Key::LabelMmprojDevice, lang), "--mmproj-device"],
-                &mut settings.mmproj_device,
-                Key::LabelMmprojDevice,
-                Some(Key::HelpMmprojDevice),
-                None,
-                inner_w,
-                pal,
-                lang,
-            );
-            render_device_probe(
-                ui,
-                "mmproj_dev_probe",
-                &settings.server_path,
-                &settings.rpc_endpoints,
-                &mut settings.mmproj_device,
-                &mut settings.show_mmproj_device_list,
-                &mut settings.mmproj_device_list_output,
-                Key::BtnAddToMmprojDevice,
-                pal,
-                lang,
-            );
-            ui.add_space(10.0);
-
-            plain_drag_num(
-                ui,
-                "image_min_tokens",
-                ext_q,
-                &[i18n::t(Key::LabelImageMinTokens, lang), "--image-min-tokens"],
-                &mut settings.image_min_tokens,
-                Key::LabelImageMinTokens,
-                Some(Key::HelpImageTokens),
-                None,
-                0..=32768,
-                1.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "image_max_tokens",
-                ext_q,
-                &[i18n::t(Key::LabelImageMaxTokens, lang), "--image-max-tokens"],
-                &mut settings.image_max_tokens,
-                Key::LabelImageMaxTokens,
-                Some(Key::HelpImageTokens),
-                None,
-                0..=32768,
-                1.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "mtmd_batch_max_tokens",
-                ext_q,
-                &[i18n::t(Key::LabelMtmdBatchMaxTokens, lang)],
-                &mut settings.mtmd_batch_max_tokens,
-                Key::LabelMtmdBatchMaxTokens,
-                Some(Key::HelpMtmdBatch),
-                None,
-                1..=32768,
-                1.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "video_fps",
-                ext_q,
-                &[i18n::t(Key::LabelVideoFps, lang), "--video-fps"],
-                &mut settings.video_fps,
-                Key::LabelVideoFps,
-                Some(Key::HelpVideoFps),
-                None,
-                0.1..=60.0,
-                0.1,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "video_timestamp_interval",
-                ext_q,
-                &[i18n::t(Key::LabelVideoTimestampInterval, lang)],
-                &mut settings.video_timestamp_interval,
-                Key::LabelVideoTimestampInterval,
-                Some(Key::HelpVideoTimestamp),
-                None,
-                0..=60000,
-                100.0,
-                pal,
-                lang,
-            );
-
-            searchable(
-                ui,
-                &[i18n::t(Key::LabelVideoFfmpegDir, lang)],
-                ext_q,
-                pal,
-                |ui| {
-                    widgets::figma_field_header(
-                        ui,
-                        i18n::t(Key::LabelVideoFfmpegDir, lang),
-                        Some(i18n::t(Key::HelpVideoFfmpegDir, lang)),
-                        pal,
-                    );
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 8.0;
-                        widgets::figma_input_box(
+        // --mmproj-offload
+        searchable(
+            ui,
+            &[
+                i18n::t(Key::EnableMmprojOffload, lang),
+                i18n::t(Key::LabelMmprojOffload, lang),
+            ],
+            ext_q,
+            pal,
+            |ui| {
+                widgets::figma_toggle_row(
+                    ui,
+                    ui.id().with("en_mmproj_offload"),
+                    &mut settings.enable_mmproj_offload,
+                    i18n::t(Key::EnableMmprojOffload, lang),
+                    Some(i18n::t(Key::HelpMmprojOffload, lang)),
+                    pal,
+                );
+                if settings.enable_mmproj_offload {
+                    ui.add_space(6.0);
+                    ui.indent("mmproj_offload_ind", |ui| {
+                        let opts = [
+                            (i18n::t(Key::MmprojOffloadOn, lang), settings.mmproj_offload),
+                            (
+                                i18n::t(Key::MmprojOffloadOff, lang),
+                                !settings.mmproj_offload,
+                            ),
+                        ];
+                        if let Some(idx) = widgets::figma_chip_group(
                             ui,
-                            ui.id().with("video_ffmpeg_dir"),
-                            &mut settings.video_ffmpeg_dir,
-                            (inner_w - 110.0).max(160.0),
-                            "",
+                            ui.id().with("mmproj_offload_chips"),
+                            &opts,
                             pal,
-                        );
-                        if widgets::figma_auto_pill(
-                            ui,
-                            ui.id().with("video_ffmpeg_browse"),
-                            i18n::t(Key::BtnBrowse, lang),
-                            false,
-                            true,
-                            pal,
-                        )
-                        .clicked()
-                        {
-                            if let Some(path) = rfd::FileDialog::new().pick_folder() {
-                                settings.video_ffmpeg_dir = path.to_string_lossy().to_string();
-                            }
+                        ) {
+                            settings.mmproj_offload = idx == 0;
                         }
                     });
-                },
-            );
-        },
-    );
+                }
+            },
+        );
+        ui.add_space(8.0);
+
+        plain_text_row(
+            ui,
+            "mmproj_device",
+            ext_q,
+            &[i18n::t(Key::LabelMmprojDevice, lang), "--mmproj-device"],
+            &mut settings.mmproj_device,
+            Key::LabelMmprojDevice,
+            Some(Key::HelpMmprojDevice),
+            None,
+            inner_w,
+            pal,
+            lang,
+        );
+        render_device_probe(
+            ui,
+            "mmproj_dev_probe",
+            &settings.server_path,
+            &settings.rpc_endpoints,
+            &mut settings.mmproj_device,
+            &mut settings.show_mmproj_device_list,
+            &mut settings.mmproj_device_list_output,
+            Key::BtnAddToMmprojDevice,
+            pal,
+            lang,
+        );
+        ui.add_space(10.0);
+
+        plain_drag_num(
+            ui,
+            "image_min_tokens",
+            ext_q,
+            &[
+                i18n::t(Key::LabelImageMinTokens, lang),
+                "--image-min-tokens",
+            ],
+            &mut settings.image_min_tokens,
+            Key::LabelImageMinTokens,
+            Some(Key::HelpImageTokens),
+            None,
+            0..=32768,
+            1.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "image_max_tokens",
+            ext_q,
+            &[
+                i18n::t(Key::LabelImageMaxTokens, lang),
+                "--image-max-tokens",
+            ],
+            &mut settings.image_max_tokens,
+            Key::LabelImageMaxTokens,
+            Some(Key::HelpImageTokens),
+            None,
+            0..=32768,
+            1.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "mtmd_batch_max_tokens",
+            ext_q,
+            &[i18n::t(Key::LabelMtmdBatchMaxTokens, lang)],
+            &mut settings.mtmd_batch_max_tokens,
+            Key::LabelMtmdBatchMaxTokens,
+            Some(Key::HelpMtmdBatch),
+            None,
+            1..=32768,
+            1.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "video_fps",
+            ext_q,
+            &[i18n::t(Key::LabelVideoFps, lang), "--video-fps"],
+            &mut settings.video_fps,
+            Key::LabelVideoFps,
+            Some(Key::HelpVideoFps),
+            None,
+            0.1..=60.0,
+            0.1,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "video_timestamp_interval",
+            ext_q,
+            &[i18n::t(Key::LabelVideoTimestampInterval, lang)],
+            &mut settings.video_timestamp_interval,
+            Key::LabelVideoTimestampInterval,
+            Some(Key::HelpVideoTimestamp),
+            None,
+            0..=60000,
+            100.0,
+            pal,
+            lang,
+        );
+
+        searchable(
+            ui,
+            &[i18n::t(Key::LabelVideoFfmpegDir, lang)],
+            ext_q,
+            pal,
+            |ui| {
+                widgets::figma_field_header(
+                    ui,
+                    i18n::t(Key::LabelVideoFfmpegDir, lang),
+                    Some(i18n::t(Key::HelpVideoFfmpegDir, lang)),
+                    pal,
+                );
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    widgets::figma_input_box(
+                        ui,
+                        ui.id().with("video_ffmpeg_dir"),
+                        &mut settings.video_ffmpeg_dir,
+                        (inner_w - 110.0).max(160.0),
+                        "",
+                        pal,
+                    );
+                    if widgets::figma_auto_pill(
+                        ui,
+                        ui.id().with("video_ffmpeg_browse"),
+                        i18n::t(Key::BtnBrowse, lang),
+                        false,
+                        true,
+                        pal,
+                    )
+                    .clicked()
+                    {
+                        if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                            settings.video_ffmpeg_dir = path.to_string_lossy().to_string();
+                        }
+                    }
+                });
+            },
+        );
+    });
     r.min.y
 }
 
@@ -3063,84 +3176,78 @@ fn card_threads(
     pal: &Palette,
     card_w: f32,
 ) -> f32 {
-    let (r, _) = widgets::figma_card(
-        ui,
-        i18n::t(Key::SectionThreads, lang),
-        pal,
-        card_w,
-        |ui| {
-            plain_drag_num(
-                ui,
-                "threads",
-                ext_q,
-                &[i18n::t(Key::LabelThreads, lang), "--threads"],
-                &mut settings.threads,
-                Key::LabelThreads,
-                Some(Key::HelpThreads),
-                Some(Key::HintThreadsDefault),
-                -1..=256,
-                1.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "threads_batch",
-                ext_q,
-                &[i18n::t(Key::LabelThreadsBatch, lang), "--threads-batch"],
-                &mut settings.threads_batch,
-                Key::LabelThreadsBatch,
-                Some(Key::HelpThreadsBatch),
-                Some(Key::HintThreadsBatchDefault),
-                -1..=256,
-                1.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "n_predict",
-                ext_q,
-                &[i18n::t(Key::LabelNPredict, lang), "--predict"],
-                &mut settings.n_predict,
-                Key::LabelNPredict,
-                Some(Key::HelpNPredict),
-                Some(Key::HintNPredictLimit),
-                -1..=65536,
-                128.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "keep",
-                ext_q,
-                &[i18n::t(Key::LabelKeep, lang), "--keep"],
-                &mut settings.keep,
-                Key::LabelKeep,
-                Some(Key::HelpKeep),
-                Some(Key::HintKeepNone),
-                0..=8192,
-                16.0,
-                pal,
-                lang,
-            );
-            plain_drag_num(
-                ui,
-                "seed",
-                ext_q,
-                &[i18n::t(Key::LabelSeed, lang), "--seed"],
-                &mut settings.seed,
-                Key::LabelSeed,
-                Some(Key::HelpSeed),
-                Some(Key::HintSeedRandom),
-                -1..=i32::MAX as i64,
-                1.0,
-                pal,
-                lang,
-            );
-        },
-    );
+    let (r, _) = widgets::figma_card(ui, i18n::t(Key::SectionThreads, lang), pal, card_w, |ui| {
+        plain_drag_num(
+            ui,
+            "threads",
+            ext_q,
+            &[i18n::t(Key::LabelThreads, lang), "--threads"],
+            &mut settings.threads,
+            Key::LabelThreads,
+            Some(Key::HelpThreads),
+            Some(Key::HintThreadsDefault),
+            -1..=256,
+            1.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "threads_batch",
+            ext_q,
+            &[i18n::t(Key::LabelThreadsBatch, lang), "--threads-batch"],
+            &mut settings.threads_batch,
+            Key::LabelThreadsBatch,
+            Some(Key::HelpThreadsBatch),
+            Some(Key::HintThreadsBatchDefault),
+            -1..=256,
+            1.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "n_predict",
+            ext_q,
+            &[i18n::t(Key::LabelNPredict, lang), "--predict"],
+            &mut settings.n_predict,
+            Key::LabelNPredict,
+            Some(Key::HelpNPredict),
+            Some(Key::HintNPredictLimit),
+            -1..=65536,
+            128.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "keep",
+            ext_q,
+            &[i18n::t(Key::LabelKeep, lang), "--keep"],
+            &mut settings.keep,
+            Key::LabelKeep,
+            Some(Key::HelpKeep),
+            Some(Key::HintKeepNone),
+            0..=8192,
+            16.0,
+            pal,
+            lang,
+        );
+        plain_drag_num(
+            ui,
+            "seed",
+            ext_q,
+            &[i18n::t(Key::LabelSeed, lang), "--seed"],
+            &mut settings.seed,
+            Key::LabelSeed,
+            Some(Key::HelpSeed),
+            Some(Key::HintSeedRandom),
+            -1..=i32::MAX as i64,
+            1.0,
+            pal,
+            lang,
+        );
+    });
     r.min.y
 }
 
@@ -3153,232 +3260,244 @@ fn card_sampling(
     card_w: f32,
     inner_w: f32,
 ) -> f32 {
-    let (r, _) = widgets::figma_card(
-        ui,
-        i18n::t(Key::SectionSampling, lang),
-        pal,
-        card_w,
-        |ui| {
-            searchable(
-                ui,
-                &[i18n::t(Key::AdvFrequencyPenalty, lang), "--frequency-penalty"],
-                ext_q,
-                pal,
-                |ui| {
-                    widgets::figma_field_header(
-                        ui,
-                        i18n::t(Key::AdvFrequencyPenalty, lang),
-                        Some(i18n::t(Key::AdvFrequencyPenaltyHint, lang)),
-                        pal,
-                    );
-                    ui.add_space(4.0);
-                    figma_slider_f32(
-                        ui,
-                        ui.id().with("freq_penalty"),
-                        &mut settings.frequency_penalty,
-                        -2.0..=2.0,
-                        0.01,
-                        240.0,
-                        pal,
-                    );
-                },
-            );
-            ui.add_space(8.0);
+    let (r, _) = widgets::figma_card(ui, i18n::t(Key::SectionSampling, lang), pal, card_w, |ui| {
+        searchable(
+            ui,
+            &[
+                i18n::t(Key::AdvFrequencyPenalty, lang),
+                "--frequency-penalty",
+            ],
+            ext_q,
+            pal,
+            |ui| {
+                widgets::figma_field_header(
+                    ui,
+                    i18n::t(Key::AdvFrequencyPenalty, lang),
+                    Some(i18n::t(Key::AdvFrequencyPenaltyHint, lang)),
+                    pal,
+                );
+                ui.add_space(4.0);
+                figma_slider_f32(
+                    ui,
+                    ui.id().with("freq_penalty"),
+                    &mut settings.frequency_penalty,
+                    -2.0..=2.0,
+                    0.01,
+                    240.0,
+                    pal,
+                );
+            },
+        );
+        ui.add_space(8.0);
 
-            plain_drag_num(
-                ui,
-                "repeat_last_n",
-                ext_q,
-                &[i18n::t(Key::AdvRepeatLastN, lang), "--repeat-last-n"],
-                &mut settings.repeat_last_n,
-                Key::AdvRepeatLastN,
-                Some(Key::AdvRepeatLastNHint),
-                None,
-                -1..=65536,
-                16.0,
-                pal,
-                lang,
-            );
+        plain_drag_num(
+            ui,
+            "repeat_last_n",
+            ext_q,
+            &[i18n::t(Key::AdvRepeatLastN, lang), "--repeat-last-n"],
+            &mut settings.repeat_last_n,
+            Key::AdvRepeatLastN,
+            Some(Key::AdvRepeatLastNHint),
+            None,
+            -1..=65536,
+            16.0,
+            pal,
+            lang,
+        );
 
-            searchable(
-                ui,
-                &[i18n::t(Key::AdvDryMultiplier, lang), "--dry-multiplier"],
-                ext_q,
-                pal,
-                |ui| {
-                    widgets::figma_field_header(
-                        ui,
-                        i18n::t(Key::AdvDryMultiplier, lang),
-                        Some(i18n::t(Key::AdvDryHint, lang)),
-                        pal,
-                    );
-                    ui.add_space(4.0);
-                    figma_slider_f32(
-                        ui,
-                        ui.id().with("dry_mult"),
-                        &mut settings.dry_multiplier,
-                        0.0..=5.0,
-                        0.05,
-                        240.0,
-                        pal,
-                    );
-                    if settings.dry_multiplier > 0.0 {
-                        ui.add_space(6.0);
-                        ui.indent("dry_ind", |ui| {
-                            plain_drag_num(
-                                ui,
-                                "dry_base",
-                                ext_q,
-                                &["--dry-base"],
-                                &mut settings.dry_base,
-                                Key::AdvDryBase,
-                                Some(Key::AdvDryBaseHint),
-                                None,
-                                0.0..=10.0,
-                                0.05,
-                                pal,
-                                lang,
-                            );
-                            plain_drag_num(
-                                ui,
-                                "dry_allowed_len",
-                                ext_q,
-                                &["--dry-allowed-length"],
-                                &mut settings.dry_allowed_length,
-                                Key::AdvDryAllowedLength,
-                                Some(Key::AdvDryAllowedLengthHint),
-                                None,
-                                0..=64,
-                                1.0,
-                                pal,
-                                lang,
-                            );
-                            plain_drag_num(
-                                ui,
-                                "dry_penalty_last_n",
-                                ext_q,
-                                &["--dry-penalty-last-n"],
-                                &mut settings.dry_penalty_last_n,
-                                Key::AdvDryPenaltyLastN,
-                                Some(Key::AdvDryPenaltyLastNHint),
-                                None,
-                                0..=65536,
-                                16.0,
-                                pal,
-                                lang,
-                            );
-                            plain_text_row(
-                                ui,
-                                "dry_seq_breaker",
-                                ext_q,
-                                &["--dry-sequence-breaker"],
-                                &mut settings.dry_sequence_breaker,
-                                Key::AdvDrySequenceBreaker,
-                                Some(Key::AdvDrySequenceBreakerHint),
-                                None,
-                                (inner_w - 40.0).max(200.0),
-                                pal,
-                                lang,
-                            );
-                        });
-                    }
-                },
-            );
-            ui.add_space(8.0);
+        searchable(
+            ui,
+            &[i18n::t(Key::AdvDryMultiplier, lang), "--dry-multiplier"],
+            ext_q,
+            pal,
+            |ui| {
+                widgets::figma_field_header(
+                    ui,
+                    i18n::t(Key::AdvDryMultiplier, lang),
+                    Some(i18n::t(Key::AdvDryHint, lang)),
+                    pal,
+                );
+                ui.add_space(4.0);
+                figma_slider_f32(
+                    ui,
+                    ui.id().with("dry_mult"),
+                    &mut settings.dry_multiplier,
+                    0.0..=5.0,
+                    0.05,
+                    240.0,
+                    pal,
+                );
+                if settings.dry_multiplier > 0.0 {
+                    ui.add_space(6.0);
+                    ui.indent("dry_ind", |ui| {
+                        plain_drag_num(
+                            ui,
+                            "dry_base",
+                            ext_q,
+                            &["--dry-base"],
+                            &mut settings.dry_base,
+                            Key::AdvDryBase,
+                            Some(Key::AdvDryBaseHint),
+                            None,
+                            0.0..=10.0,
+                            0.05,
+                            pal,
+                            lang,
+                        );
+                        plain_drag_num(
+                            ui,
+                            "dry_allowed_len",
+                            ext_q,
+                            &["--dry-allowed-length"],
+                            &mut settings.dry_allowed_length,
+                            Key::AdvDryAllowedLength,
+                            Some(Key::AdvDryAllowedLengthHint),
+                            None,
+                            0..=64,
+                            1.0,
+                            pal,
+                            lang,
+                        );
+                        plain_drag_num(
+                            ui,
+                            "dry_penalty_last_n",
+                            ext_q,
+                            &["--dry-penalty-last-n"],
+                            &mut settings.dry_penalty_last_n,
+                            Key::AdvDryPenaltyLastN,
+                            Some(Key::AdvDryPenaltyLastNHint),
+                            None,
+                            0..=65536,
+                            16.0,
+                            pal,
+                            lang,
+                        );
+                        plain_text_row(
+                            ui,
+                            "dry_seq_breaker",
+                            ext_q,
+                            &["--dry-sequence-breaker"],
+                            &mut settings.dry_sequence_breaker,
+                            Key::AdvDrySequenceBreaker,
+                            Some(Key::AdvDrySequenceBreakerHint),
+                            None,
+                            (inner_w - 40.0).max(200.0),
+                            pal,
+                            lang,
+                        );
+                    });
+                }
+            },
+        );
+        ui.add_space(8.0);
 
-            plain_text_row(
-                ui,
-                "logit_bias",
-                ext_q,
-                &[i18n::t(Key::AdvLogitBias, lang), "--logit-bias"],
-                &mut settings.logit_bias,
-                Key::AdvLogitBias,
-                Some(Key::AdvLogitBiasHint),
-                None,
-                inner_w,
-                pal,
-                lang,
-            );
+        plain_text_row(
+            ui,
+            "logit_bias",
+            ext_q,
+            &[i18n::t(Key::AdvLogitBias, lang), "--logit-bias"],
+            &mut settings.logit_bias,
+            Key::AdvLogitBias,
+            Some(Key::AdvLogitBiasHint),
+            None,
+            inner_w,
+            pal,
+            lang,
+        );
 
-            enable_slider_row(
-                ui,
-                "temperature",
-                ext_q,
-                &[i18n::t(Key::EnableTemperature, lang), i18n::t(Key::LabelTemperature, lang), "--temp"],
-                &mut settings.enable_temperature,
-                &mut settings.temperature,
-                Key::EnableTemperature,
-                Key::LabelTemperature,
-                Some(Key::HelpTemperature),
-                0.0..=2.0,
-                0.01,
-                pal,
-                lang,
-            );
-            enable_slider_row(
-                ui,
-                "top_p",
-                ext_q,
-                &[i18n::t(Key::EnableTopP, lang), i18n::t(Key::LabelTopP, lang), "--top-p"],
-                &mut settings.enable_top_p,
-                &mut settings.top_p,
-                Key::EnableTopP,
-                Key::LabelTopP,
-                Some(Key::HelpTopP),
-                0.0..=1.0,
-                0.01,
-                pal,
-                lang,
-            );
-            enable_drag_num(
-                ui,
-                "top_k",
-                ext_q,
-                &[i18n::t(Key::EnableTopK, lang), i18n::t(Key::LabelTopK, lang), "--top-k"],
-                &mut settings.enable_top_k,
-                &mut settings.top_k,
-                Key::EnableTopK,
-                Key::LabelTopK,
-                Some(Key::HelpTopK),
-                None,
-                None,
-                0..=1000,
-                1.0,
-                pal,
-                lang,
-            );
-            enable_slider_row(
-                ui,
-                "repeat_penalty",
-                ext_q,
-                &[i18n::t(Key::EnableRepeatPenalty, lang), "--repeat-penalty"],
-                &mut settings.enable_repeat_penalty,
-                &mut settings.repeat_penalty,
-                Key::EnableRepeatPenalty,
-                Key::LabelRepeatPenalty,
-                Some(Key::HelpRepeatPenalty),
-                0.0..=2.0,
-                0.01,
-                pal,
-                lang,
-            );
-            enable_slider_row(
-                ui,
-                "presence_penalty",
-                ext_q,
-                &[i18n::t(Key::EnablePresencePenalty, lang), "--presence-penalty"],
-                &mut settings.enable_presence_penalty,
-                &mut settings.presence_penalty,
-                Key::EnablePresencePenalty,
-                Key::LabelPresencePenalty,
-                Some(Key::HelpPresencePenalty),
-                -2.0..=2.0,
-                0.01,
-                pal,
-                lang,
-            );
-        },
-    );
+        enable_slider_row(
+            ui,
+            "temperature",
+            ext_q,
+            &[
+                i18n::t(Key::EnableTemperature, lang),
+                i18n::t(Key::LabelTemperature, lang),
+                "--temp",
+            ],
+            &mut settings.enable_temperature,
+            &mut settings.temperature,
+            Key::EnableTemperature,
+            Key::LabelTemperature,
+            Some(Key::HelpTemperature),
+            0.0..=2.0,
+            0.01,
+            pal,
+            lang,
+        );
+        enable_slider_row(
+            ui,
+            "top_p",
+            ext_q,
+            &[
+                i18n::t(Key::EnableTopP, lang),
+                i18n::t(Key::LabelTopP, lang),
+                "--top-p",
+            ],
+            &mut settings.enable_top_p,
+            &mut settings.top_p,
+            Key::EnableTopP,
+            Key::LabelTopP,
+            Some(Key::HelpTopP),
+            0.0..=1.0,
+            0.01,
+            pal,
+            lang,
+        );
+        enable_drag_num(
+            ui,
+            "top_k",
+            ext_q,
+            &[
+                i18n::t(Key::EnableTopK, lang),
+                i18n::t(Key::LabelTopK, lang),
+                "--top-k",
+            ],
+            &mut settings.enable_top_k,
+            &mut settings.top_k,
+            Key::EnableTopK,
+            Key::LabelTopK,
+            Some(Key::HelpTopK),
+            None,
+            None,
+            0..=1000,
+            1.0,
+            pal,
+            lang,
+        );
+        enable_slider_row(
+            ui,
+            "repeat_penalty",
+            ext_q,
+            &[i18n::t(Key::EnableRepeatPenalty, lang), "--repeat-penalty"],
+            &mut settings.enable_repeat_penalty,
+            &mut settings.repeat_penalty,
+            Key::EnableRepeatPenalty,
+            Key::LabelRepeatPenalty,
+            Some(Key::HelpRepeatPenalty),
+            0.0..=2.0,
+            0.01,
+            pal,
+            lang,
+        );
+        enable_slider_row(
+            ui,
+            "presence_penalty",
+            ext_q,
+            &[
+                i18n::t(Key::EnablePresencePenalty, lang),
+                "--presence-penalty",
+            ],
+            &mut settings.enable_presence_penalty,
+            &mut settings.presence_penalty,
+            Key::EnablePresencePenalty,
+            Key::LabelPresencePenalty,
+            Some(Key::HelpPresencePenalty),
+            -2.0..=2.0,
+            0.01,
+            pal,
+            lang,
+        );
+    });
     r.min.y
 }
 
@@ -3391,249 +3510,244 @@ fn card_samplers(
     card_w: f32,
     inner_w: f32,
 ) -> f32 {
-    let (r, _) = widgets::figma_card(
-        ui,
-        i18n::t(Key::SectionSamplers, lang),
-        pal,
-        card_w,
-        |ui| {
-            enable_slider_row(
-                ui,
-                "min_p",
-                ext_q,
-                &[i18n::t(Key::CheckboxMinP, lang), "--min-p"],
-                &mut settings.enable_min_p,
-                &mut settings.min_p,
-                Key::CheckboxMinP,
-                Key::LabelMinP,
-                Some(Key::HelpMinP),
-                0.0..=1.0,
-                0.01,
-                pal,
-                lang,
-            );
-            enable_slider_row(
-                ui,
-                "top_n_sigma",
-                ext_q,
-                &[i18n::t(Key::CheckboxTopNSigma, lang), "--top-n-sigma"],
-                &mut settings.enable_top_n_sigma,
-                &mut settings.top_n_sigma,
-                Key::CheckboxTopNSigma,
-                Key::LabelTopNSigma,
-                Some(Key::HelpTopNSigma),
-                -1.0..=1.0,
-                0.01,
-                pal,
-                lang,
-            );
+    let (r, _) = widgets::figma_card(ui, i18n::t(Key::SectionSamplers, lang), pal, card_w, |ui| {
+        enable_slider_row(
+            ui,
+            "min_p",
+            ext_q,
+            &[i18n::t(Key::CheckboxMinP, lang), "--min-p"],
+            &mut settings.enable_min_p,
+            &mut settings.min_p,
+            Key::CheckboxMinP,
+            Key::LabelMinP,
+            Some(Key::HelpMinP),
+            0.0..=1.0,
+            0.01,
+            pal,
+            lang,
+        );
+        enable_slider_row(
+            ui,
+            "top_n_sigma",
+            ext_q,
+            &[i18n::t(Key::CheckboxTopNSigma, lang), "--top-n-sigma"],
+            &mut settings.enable_top_n_sigma,
+            &mut settings.top_n_sigma,
+            Key::CheckboxTopNSigma,
+            Key::LabelTopNSigma,
+            Some(Key::HelpTopNSigma),
+            -1.0..=1.0,
+            0.01,
+            pal,
+            lang,
+        );
 
-            // XTC
-            searchable(
-                ui,
-                &[i18n::t(Key::CheckboxXtc, lang), "--xtc-probability", "--xtc-threshold"],
-                ext_q,
-                pal,
-                |ui| {
-                    widgets::figma_toggle_row(
-                        ui,
-                        ui.id().with("en_xtc"),
-                        &mut settings.enable_xtc,
-                        i18n::t(Key::CheckboxXtc, lang),
-                        Some(i18n::t(Key::HelpXtc, lang)),
-                        pal,
-                    );
-                    if settings.enable_xtc {
+        // XTC
+        searchable(
+            ui,
+            &[
+                i18n::t(Key::CheckboxXtc, lang),
+                "--xtc-probability",
+                "--xtc-threshold",
+            ],
+            ext_q,
+            pal,
+            |ui| {
+                widgets::figma_toggle_row(
+                    ui,
+                    ui.id().with("en_xtc"),
+                    &mut settings.enable_xtc,
+                    i18n::t(Key::CheckboxXtc, lang),
+                    Some(i18n::t(Key::HelpXtc, lang)),
+                    pal,
+                );
+                if settings.enable_xtc {
+                    ui.add_space(6.0);
+                    ui.indent("xtc_ind", |ui| {
+                        ui.label(
+                            egui::RichText::new(i18n::t(Key::LabelXtcProbability, lang))
+                                .size(12.5)
+                                .color(pal.text_soft),
+                        );
+                        figma_slider_f32(
+                            ui,
+                            ui.id().with("xtc_prob"),
+                            &mut settings.xtc_probability,
+                            0.0..=1.0,
+                            0.01,
+                            220.0,
+                            pal,
+                        );
                         ui.add_space(6.0);
-                        ui.indent("xtc_ind", |ui| {
-                            ui.label(
-                                egui::RichText::new(i18n::t(Key::LabelXtcProbability, lang))
-                                    .size(12.5)
-                                    .color(pal.text_soft),
-                            );
-                            figma_slider_f32(
-                                ui,
-                                ui.id().with("xtc_prob"),
-                                &mut settings.xtc_probability,
-                                0.0..=1.0,
-                                0.01,
-                                220.0,
-                                pal,
-                            );
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new(i18n::t(Key::LabelXtcThreshold, lang))
-                                    .size(12.5)
-                                    .color(pal.text_soft),
-                            );
-                            figma_slider_f32(
-                                ui,
-                                ui.id().with("xtc_thresh"),
-                                &mut settings.xtc_threshold,
-                                0.0..=1.0,
-                                0.01,
-                                220.0,
-                                pal,
-                            );
-                        });
-                    }
-                },
-            );
-            ui.add_space(8.0);
+                        ui.label(
+                            egui::RichText::new(i18n::t(Key::LabelXtcThreshold, lang))
+                                .size(12.5)
+                                .color(pal.text_soft),
+                        );
+                        figma_slider_f32(
+                            ui,
+                            ui.id().with("xtc_thresh"),
+                            &mut settings.xtc_threshold,
+                            0.0..=1.0,
+                            0.01,
+                            220.0,
+                            pal,
+                        );
+                    });
+                }
+            },
+        );
+        ui.add_space(8.0);
 
-            enable_slider_row(
-                ui,
-                "typical_p",
-                ext_q,
-                &[i18n::t(Key::CheckboxTypicalP, lang), "--typical"],
-                &mut settings.enable_typical_p,
-                &mut settings.typical_p,
-                Key::CheckboxTypicalP,
-                Key::LabelTypicalP,
-                Some(Key::HelpTypicalP),
-                0.0..=1.0,
-                0.01,
-                pal,
-                lang,
-            );
+        enable_slider_row(
+            ui,
+            "typical_p",
+            ext_q,
+            &[i18n::t(Key::CheckboxTypicalP, lang), "--typical"],
+            &mut settings.enable_typical_p,
+            &mut settings.typical_p,
+            Key::CheckboxTypicalP,
+            Key::LabelTypicalP,
+            Some(Key::HelpTypicalP),
+            0.0..=1.0,
+            0.01,
+            pal,
+            lang,
+        );
 
-            // Mirostat
-            searchable(
-                ui,
-                &[i18n::t(Key::CheckboxMirostat, lang), "--mirostat"],
-                ext_q,
-                pal,
-                |ui| {
-                    widgets::figma_toggle_row(
-                        ui,
-                        ui.id().with("en_mirostat"),
-                        &mut settings.enable_mirostat,
-                        i18n::t(Key::CheckboxMirostat, lang),
-                        Some(i18n::t(Key::HelpMirostat, lang)),
-                        pal,
-                    );
-                    if settings.enable_mirostat {
+        // Mirostat
+        searchable(
+            ui,
+            &[i18n::t(Key::CheckboxMirostat, lang), "--mirostat"],
+            ext_q,
+            pal,
+            |ui| {
+                widgets::figma_toggle_row(
+                    ui,
+                    ui.id().with("en_mirostat"),
+                    &mut settings.enable_mirostat,
+                    i18n::t(Key::CheckboxMirostat, lang),
+                    Some(i18n::t(Key::HelpMirostat, lang)),
+                    pal,
+                );
+                if settings.enable_mirostat {
+                    ui.add_space(6.0);
+                    ui.indent("miro_ind", |ui| {
+                        let m_opts = [
+                            (0, i18n::t(Key::MirostatOff, lang)),
+                            (1, i18n::t(Key::MirostatV1, lang)),
+                            (2, i18n::t(Key::MirostatV2, lang)),
+                        ];
+                        let chips: Vec<(&str, bool)> = m_opts
+                            .iter()
+                            .map(|&(v, l)| (l, settings.mirostat == v))
+                            .collect();
+                        if let Some(idx) =
+                            widgets::figma_chip_group(ui, ui.id().with("miro_mode"), &chips, pal)
+                        {
+                            settings.mirostat = m_opts[idx].0;
+                        }
                         ui.add_space(6.0);
-                        ui.indent("miro_ind", |ui| {
-                            let m_opts = [
-                                (0, i18n::t(Key::MirostatOff, lang)),
-                                (1, i18n::t(Key::MirostatV1, lang)),
-                                (2, i18n::t(Key::MirostatV2, lang)),
-                            ];
-                            let chips: Vec<(&str, bool)> = m_opts
-                                .iter()
-                                .map(|&(v, l)| (l, settings.mirostat == v))
-                                .collect();
-                            if let Some(idx) = widgets::figma_chip_group(
-                                ui,
-                                ui.id().with("miro_mode"),
-                                &chips,
-                                pal,
-                            ) {
-                                settings.mirostat = m_opts[idx].0;
-                            }
-                            ui.add_space(6.0);
-                            plain_drag_num(
-                                ui,
-                                "mirostat_lr",
-                                ext_q,
-                                &["--mirostat-lr"],
-                                &mut settings.mirostat_lr,
-                                Key::LabelMirostatLr,
-                                None,
-                                None,
-                                0.0..=1.0,
-                                0.01,
-                                pal,
-                                lang,
-                            );
-                            plain_drag_num(
-                                ui,
-                                "mirostat_ent",
-                                ext_q,
-                                &["--mirostat-ent"],
-                                &mut settings.mirostat_ent,
-                                Key::LabelMirostatEnt,
-                                None,
-                                None,
-                                0.0..=20.0,
-                                0.1,
-                                pal,
-                                lang,
-                            );
-                        });
-                    }
-                },
-            );
-            ui.add_space(8.0);
+                        plain_drag_num(
+                            ui,
+                            "mirostat_lr",
+                            ext_q,
+                            &["--mirostat-lr"],
+                            &mut settings.mirostat_lr,
+                            Key::LabelMirostatLr,
+                            None,
+                            None,
+                            0.0..=1.0,
+                            0.01,
+                            pal,
+                            lang,
+                        );
+                        plain_drag_num(
+                            ui,
+                            "mirostat_ent",
+                            ext_q,
+                            &["--mirostat-ent"],
+                            &mut settings.mirostat_ent,
+                            Key::LabelMirostatEnt,
+                            None,
+                            None,
+                            0.0..=20.0,
+                            0.1,
+                            pal,
+                            lang,
+                        );
+                    });
+                }
+            },
+        );
+        ui.add_space(8.0);
 
-            // Dynatemp
-            searchable(
-                ui,
-                &[i18n::t(Key::CheckboxDynatemp, lang), "--dynatemp-range"],
-                ext_q,
-                pal,
-                |ui| {
-                    widgets::figma_toggle_row(
-                        ui,
-                        ui.id().with("en_dynatemp"),
-                        &mut settings.enable_dynatemp,
-                        i18n::t(Key::CheckboxDynatemp, lang),
-                        Some(i18n::t(Key::HelpDynatemp, lang)),
-                        pal,
-                    );
-                    if settings.enable_dynatemp {
-                        ui.add_space(6.0);
-                        ui.indent("dynatemp_ind", |ui| {
-                            plain_drag_num(
-                                ui,
-                                "dynatemp_range",
-                                ext_q,
-                                &["--dynatemp-range"],
-                                &mut settings.dynatemp_range,
-                                Key::LabelDynatempRange,
-                                None,
-                                None,
-                                0.0..=1.0,
-                                0.05,
-                                pal,
-                                lang,
-                            );
-                            plain_drag_num(
-                                ui,
-                                "dynatemp_exp",
-                                ext_q,
-                                &["--dynatemp-exp"],
-                                &mut settings.dynatemp_exp,
-                                Key::LabelDynatempExp,
-                                None,
-                                None,
-                                0.0..=2.0,
-                                0.05,
-                                pal,
-                                lang,
-                            );
-                        });
-                    }
-                },
-            );
-            ui.add_space(8.0);
+        // Dynatemp
+        searchable(
+            ui,
+            &[i18n::t(Key::CheckboxDynatemp, lang), "--dynatemp-range"],
+            ext_q,
+            pal,
+            |ui| {
+                widgets::figma_toggle_row(
+                    ui,
+                    ui.id().with("en_dynatemp"),
+                    &mut settings.enable_dynatemp,
+                    i18n::t(Key::CheckboxDynatemp, lang),
+                    Some(i18n::t(Key::HelpDynatemp, lang)),
+                    pal,
+                );
+                if settings.enable_dynatemp {
+                    ui.add_space(6.0);
+                    ui.indent("dynatemp_ind", |ui| {
+                        plain_drag_num(
+                            ui,
+                            "dynatemp_range",
+                            ext_q,
+                            &["--dynatemp-range"],
+                            &mut settings.dynatemp_range,
+                            Key::LabelDynatempRange,
+                            None,
+                            None,
+                            0.0..=1.0,
+                            0.05,
+                            pal,
+                            lang,
+                        );
+                        plain_drag_num(
+                            ui,
+                            "dynatemp_exp",
+                            ext_q,
+                            &["--dynatemp-exp"],
+                            &mut settings.dynatemp_exp,
+                            Key::LabelDynatempExp,
+                            None,
+                            None,
+                            0.0..=2.0,
+                            0.05,
+                            pal,
+                            lang,
+                        );
+                    });
+                }
+            },
+        );
+        ui.add_space(8.0);
 
-            plain_text_row(
-                ui,
-                "sampler_seq",
-                ext_q,
-                &[i18n::t(Key::LabelSamplerSeq, lang), "--sampler-seq"],
-                &mut settings.sampler_seq,
-                Key::LabelSamplerSeq,
-                Some(Key::HelpSamplerSeq),
-                None,
-                inner_w,
-                pal,
-                lang,
-            );
-        },
-    );
+        plain_text_row(
+            ui,
+            "sampler_seq",
+            ext_q,
+            &[i18n::t(Key::LabelSamplerSeq, lang), "--sampler-seq"],
+            &mut settings.sampler_seq,
+            Key::LabelSamplerSeq,
+            Some(Key::HelpSamplerSeq),
+            None,
+            inner_w,
+            pal,
+            lang,
+        );
+    });
     r.min.y
 }
 
@@ -3727,7 +3841,11 @@ fn card_long_context(
                 ui,
                 "rope_scaling",
                 ext_q,
-                &[i18n::t(Key::EnableRopeScaling, lang), i18n::t(Key::AdvRopeScaling, lang), "--rope-scaling"],
+                &[
+                    i18n::t(Key::EnableRopeScaling, lang),
+                    i18n::t(Key::AdvRopeScaling, lang),
+                    "--rope-scaling",
+                ],
                 &mut settings.enable_rope_scaling,
                 &mut settings.rope_scaling,
                 Key::EnableRopeScaling,
@@ -4047,7 +4165,11 @@ fn card_loading(
                 ui,
                 "warmup",
                 ext_q,
-                &[i18n::t(Key::EnableWarmup, lang), i18n::t(Key::AdvWarmup, lang), "--no-warmup"],
+                &[
+                    i18n::t(Key::EnableWarmup, lang),
+                    i18n::t(Key::AdvWarmup, lang),
+                    "--no-warmup",
+                ],
                 &mut settings.enable_warmup,
                 &mut settings.warmup_enabled,
                 Key::EnableWarmup,
@@ -4061,7 +4183,11 @@ fn card_loading(
                 ui,
                 "cont_batching",
                 ext_q,
-                &[i18n::t(Key::EnableContBatching, lang), i18n::t(Key::AdvContBatching, lang), "--cont-batching"],
+                &[
+                    i18n::t(Key::EnableContBatching, lang),
+                    i18n::t(Key::AdvContBatching, lang),
+                    "--cont-batching",
+                ],
                 &mut settings.enable_cont_batching,
                 &mut settings.cont_batching,
                 Key::EnableContBatching,
@@ -4133,7 +4259,11 @@ fn card_embedding(
                 ui,
                 "pooling",
                 ext_q,
-                &[i18n::t(Key::EnablePooling, lang), i18n::t(Key::AdvPooling, lang), "--pooling"],
+                &[
+                    i18n::t(Key::EnablePooling, lang),
+                    i18n::t(Key::AdvPooling, lang),
+                    "--pooling",
+                ],
                 &mut settings.enable_pooling,
                 &mut settings.pooling,
                 Key::EnablePooling,

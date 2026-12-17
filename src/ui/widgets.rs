@@ -4,8 +4,8 @@ use crate::icons::{paint_chevron, paint_play_triangle, ChevronDir};
 use crate::motion::{anim_spring, lerp_color, scale_rect_about_center};
 use crate::theme::Palette;
 use egui::{
-    Align, Color32, CornerRadius, FontId, Id, Layout, Painter, Pos2, Rect, Response, Sense,
-    Stroke, Ui, Vec2,
+    Align, Color32, CornerRadius, FontId, Id, Layout, Painter, Pos2, Rect, Response, Sense, Stroke,
+    Ui, Vec2,
 };
 
 #[inline]
@@ -55,7 +55,8 @@ pub fn figma_toggle(ui: &mut Ui, id: Id, on: &mut bool, pal: &Palette) -> bool {
 
     let knob_w = 12.0 + press_t * 2.5;
     let knob_x = rect.left() + 3.0 + t * (rect.width() - 6.0 - knob_w);
-    let knob_rect = Rect::from_min_size(Pos2::new(knob_x, rect.top() + 3.0), Vec2::new(knob_w, 12.0));
+    let knob_rect =
+        Rect::from_min_size(Pos2::new(knob_x, rect.top() + 3.0), Vec2::new(knob_w, 12.0));
     painter.rect_filled(knob_rect, CornerRadius::same(6), pal.knob);
 
     if resp.hovered() {
@@ -123,11 +124,7 @@ pub fn figma_help_badge(ui: &mut Ui, tooltip: &str, pal: &Palette) {
 pub fn figma_field_header(ui: &mut Ui, label: &str, help: Option<&str>, pal: &Palette) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        ui.label(
-            egui::RichText::new(label)
-                .size(13.5)
-                .color(pal.text_soft),
-        );
+        ui.label(egui::RichText::new(label).size(13.5).color(pal.text_soft));
         if let Some(tip) = help {
             figma_help_badge(ui, tip, pal);
         }
@@ -150,7 +147,8 @@ pub fn figma_input_box(
         anim_spring(ui.ctx(), id.with("f"), if focused_prev { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
 
     let border = lerp_color(pal.border_input, pal.accent, focus_t);
-    ui.painter().rect_filled(rect, CornerRadius::same(11), pal.bg_input);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(11), pal.bg_input);
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(11),
@@ -200,7 +198,8 @@ pub fn figma_password_box(
         anim_spring(ui.ctx(), id.with("f"), if focused_prev { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
 
     let border = lerp_color(pal.border_input, pal.accent, focus_t);
-    ui.painter().rect_filled(rect, CornerRadius::same(11), pal.bg_input);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(11), pal.bg_input);
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(11),
@@ -242,7 +241,8 @@ pub fn figma_multiline_box(
     let focus_t =
         anim_spring(ui.ctx(), id.with("f"), if focused_prev { 1.0 } else { 0.0 }).clamp(0.0, 1.0);
     let border = lerp_color(pal.border_input, pal.accent, focus_t);
-    ui.painter().rect_filled(rect, CornerRadius::same(11), pal.bg_input);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(11), pal.bg_input);
     ui.painter().rect_stroke(
         rect,
         CornerRadius::same(11),
@@ -293,7 +293,8 @@ pub fn figma_drag_value<Num: egui::emath::Numeric>(
 ) -> bool {
     let height = 31.0;
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
-    ui.painter().rect_filled(rect, CornerRadius::same(11), pal.bg_input);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(11), pal.bg_input);
 
     let inner = rect.shrink2(Vec2::new(10.0, 4.0));
     let mut child = ui.new_child(
@@ -395,7 +396,11 @@ pub fn figma_pill_button_enabled(
     radius: u8,
     enabled: bool,
 ) -> Response {
-    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     let hover_t = anim_spring(
         ui.ctx(),
@@ -436,7 +441,12 @@ pub fn figma_pill_button_enabled(
                 Color32::from_rgb(0xD8, 0xD8, 0xE0)
             };
         }
-        p.rect_stroke(draw_rect, CornerRadius::same(radius), st, egui::StrokeKind::Inside);
+        p.rect_stroke(
+            draw_rect,
+            CornerRadius::same(radius),
+            st,
+            egui::StrokeKind::Inside,
+        );
     }
     let tc = if enabled {
         text_color
@@ -473,11 +483,29 @@ pub fn figma_auto_pill(
     );
     let w = (galley.size().x + 28.0).max(74.0);
     let (fill, tc, stroke) = if accent {
-        (pal.pill_dark, pal.pill_text(), Some(Stroke::new(1.0, pal.accent)))
+        (
+            pal.pill_dark,
+            pal.pill_text(),
+            Some(Stroke::new(1.0, pal.accent)),
+        )
     } else {
-        (pal.bg_input, pal.text_soft, Some(Stroke::new(1.0, pal.border_input)))
+        (
+            pal.bg_input,
+            pal.text_soft,
+            Some(Stroke::new(1.0, pal.border_input)),
+        )
     };
-    figma_pill_button_enabled(ui, id, label, Vec2::new(w, 31.0), fill, tc, stroke, 9, enabled)
+    figma_pill_button_enabled(
+        ui,
+        id,
+        label,
+        Vec2::new(w, 31.0),
+        fill,
+        tc,
+        stroke,
+        9,
+        enabled,
+    )
 }
 
 /// 日志级别 6 段选择器（`309x31 r:5`）
@@ -492,7 +520,8 @@ pub fn figma_segmented_log_verbosity(
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
     let mut changed = false;
 
-    ui.painter().rect_filled(rect, CornerRadius::same(5), pal.bg_input);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(5), pal.bg_input);
 
     let pad_x = 5.0;
     let pill_w = (rect.width() - pad_x * 2.0) / 6.0;
@@ -507,7 +536,10 @@ pub fn figma_segmented_log_verbosity(
 
     for (idx, lbl) in labels.iter().enumerate() {
         let seg_rect = Rect::from_min_size(
-            Pos2::new(rect.left() + pad_x + (idx as f32) * pill_w, rect.top() + 2.0),
+            Pos2::new(
+                rect.left() + pad_x + (idx as f32) * pill_w,
+                rect.top() + 2.0,
+            ),
             Vec2::new(pill_w, 27.0),
         );
         let resp = ui.interact(seg_rect, id.with(("seg", idx)), Sense::click());
@@ -519,7 +551,11 @@ pub fn figma_segmented_log_verbosity(
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let closeness = (1.0 - (spring_idx - idx as f32).abs()).clamp(0.0, 1.0);
-        let active_tc = if pal.dark { Color32::WHITE } else { pal.text_primary };
+        let active_tc = if pal.dark {
+            Color32::WHITE
+        } else {
+            pal.text_primary
+        };
         let tc = lerp_color(pal.text_soft, active_tc, closeness);
         ui.painter().text(
             seg_rect.center(),
@@ -543,9 +579,12 @@ pub fn figma_chip_group(
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
         for (idx, &(label, active)) in options.iter().enumerate() {
-            let act_t =
-                anim_spring(ui.ctx(), id.with(("c", idx)), if active { 1.0 } else { 0.0 })
-                    .clamp(0.0, 1.0);
+            let act_t = anim_spring(
+                ui.ctx(),
+                id.with(("c", idx)),
+                if active { 1.0 } else { 0.0 },
+            )
+            .clamp(0.0, 1.0);
             let bg = lerp_color(pal.bg_input, pal.pill_dark, act_t);
             let stroke = lerp_color(pal.border_input, pal.accent, act_t);
             let active_tc = pal.pill_text();
@@ -614,10 +653,8 @@ fn paint_title_with_accent_bar(
         f32::INFINITY,
         egui::FontSelection::Default,
     );
-    let (bar_slot, _) = ui.allocate_exact_size(
-        Vec2::new(4.0, galley.size().y.max(bar_h)),
-        Sense::hover(),
-    );
+    let (bar_slot, _) =
+        ui.allocate_exact_size(Vec2::new(4.0, galley.size().y.max(bar_h)), Sense::hover());
     ui.add_space(gap);
     let label_resp = ui.label(galley.clone());
     // 按实际字形外接框（mesh_bounds）的垂直中心定位竖条，确保 CJK 与西文标题均严格居中对齐
@@ -885,11 +922,13 @@ pub fn paint_window_controls(ui: &mut Ui, full_rect: Rect, pal: &Palette, id_sal
     p.line_segment([cc + Vec2::new(5.5, -5.0), cc + Vec2::new(-5.5, 5.0)], st);
 
     if min_r.clicked() {
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
     }
     if max_r.clicked() {
         let is_max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
+        ui.ctx()
+            .send_viewport_cmd(egui::ViewportCommand::Maximized(!is_max));
     }
     if cls_r.clicked() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -930,11 +969,15 @@ pub fn figma_custom_scrollbar(
     let pos_frac = (*scroll_offset / max_scroll).clamp(0.0, 1.0);
 
     let thumb_rect = Rect::from_min_size(
-        Pos2::new(track_rect.center().x - 6.0, track_rect.top() + pos_frac * travel),
+        Pos2::new(
+            track_rect.center().x - 6.0,
+            track_rect.top() + pos_frac * travel,
+        ),
         Vec2::new(12.0, thumb_h),
     );
 
-    let hit_rect = Rect::from_center_size(track_rect.center(), Vec2::new(20.0, track_rect.height()));
+    let hit_rect =
+        Rect::from_center_size(track_rect.center(), Vec2::new(20.0, track_rect.height()));
     let resp = ui.interact(hit_rect, id, Sense::click_and_drag());
     if resp.dragged() {
         let dy = resp.drag_delta().y;
@@ -1033,8 +1076,11 @@ pub fn figma_dialog(
                                 let (cr, cresp) =
                                     ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
                                 if cresp.hovered() {
-                                    ui.painter()
-                                        .rect_filled(cr, CornerRadius::same(6), pal.bg_hover);
+                                    ui.painter().rect_filled(
+                                        cr,
+                                        CornerRadius::same(6),
+                                        pal.bg_hover,
+                                    );
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
                                 let st = Stroke::new(1.4, pal.text_muted);

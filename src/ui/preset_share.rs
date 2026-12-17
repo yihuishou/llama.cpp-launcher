@@ -16,8 +16,8 @@
 
 use crate::config::settings::{AppSettings, GpuLayersMode, Preset};
 use crate::i18n;
-use crate::ui::widgets;
 use crate::theme::Palette;
+use crate::ui::widgets;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -1238,7 +1238,9 @@ pub fn share_window(
                 (i18n::t(i18n::Key::ShareTabShare, lang), share.tab == 0),
                 (i18n::t(i18n::Key::ShareTabImport, lang), share.tab == 1),
             ];
-            if let Some(sel) = widgets::figma_chip_group(ui, egui::Id::new("share_tabs"), &tabs, &pal) {
+            if let Some(sel) =
+                widgets::figma_chip_group(ui, egui::Id::new("share_tabs"), &tabs, &pal)
+            {
                 share.tab = sel;
             }
             ui.add_space(6.0);
@@ -1359,7 +1361,9 @@ fn render_share_tab(
 
     if !share.share_code.is_empty() {
         ui.add_space(8.0);
-        ui.label(egui::RichText::new(i18n::t(i18n::Key::ShareCodeLabel, lang)).color(pal.text_soft));
+        ui.label(
+            egui::RichText::new(i18n::t(i18n::Key::ShareCodeLabel, lang)).color(pal.text_soft),
+        );
         ui.add_space(4.0);
         egui::Frame::NONE
             .fill(pal.bg_input)
@@ -1420,7 +1424,11 @@ fn render_import_tab(
 ) {
     ui.label(egui::RichText::new(i18n::t(i18n::Key::SharePasteLabel, lang)).color(pal.text_soft));
     ui.add_space(6.0);
-    let box_h = if share.import_items.is_some() { 84.0 } else { (avail_h - 110.0).max(96.0) };
+    let box_h = if share.import_items.is_some() {
+        84.0
+    } else {
+        (avail_h - 110.0).max(96.0)
+    };
     let w = ui.available_width();
     widgets::figma_multiline_box(
         ui,
@@ -1523,11 +1531,11 @@ fn render_import_tab(
 
     if let Some((ok, msg)) = &share.import_msg {
         ui.add_space(4.0);
-        ui.label(
-            egui::RichText::new(msg)
-                .size(12.5)
-                .color(if *ok { pal.ok_green } else { pal.danger_red }),
-        );
+        ui.label(egui::RichText::new(msg).size(12.5).color(if *ok {
+            pal.ok_green
+        } else {
+            pal.danger_red
+        }));
     }
 
     if let Some(items) = share.import_items.clone() {
@@ -1758,7 +1766,10 @@ pub fn config_window(
 
     if save_clicked {
         if cfg.confirm_pending {
-            cfg.msg = Some((true, i18n::t(i18n::Key::ConfigSavedPartial, lang).to_string()));
+            cfg.msg = Some((
+                true,
+                i18n::t(i18n::Key::ConfigSavedPartial, lang).to_string(),
+            ));
             cfg.confirm_saved = true;
         } else if collect_missing(&decl_effective, draft) {
             cfg.confirm_pending = true;
@@ -1821,55 +1832,123 @@ fn render_server_network_card(
     card_w: f32,
     lang: &i18n::Language,
 ) {
-    widgets::figma_card(ui, i18n::t(i18n::Key::SectionNetwork, lang), pal, card_w, |ui| {
-        widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelServerPath, lang), None, pal);
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let mut p = s.server_path.to_string_lossy().to_string();
-            if widgets::figma_input_box(ui, egui::Id::new("cfg_srv_path"), &mut p, 340.0, "", pal) {
-                s.server_path = std::path::PathBuf::from(p.trim());
-            }
-            if widgets::figma_auto_pill(
-                ui,
-                egui::Id::new("cfg_srv_browse"),
-                i18n::t(i18n::Key::BtnBrowse, lang),
-                false,
-                true,
-                pal,
-            )
-            .clicked()
-            {
-                if let Some(path) = rfd::FileDialog::new().add_filter("exe", &["exe"]).pick_file() {
-                    s.server_path = path;
+    widgets::figma_card(
+        ui,
+        i18n::t(i18n::Key::SectionNetwork, lang),
+        pal,
+        card_w,
+        |ui| {
+            widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelServerPath, lang), None, pal);
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                let mut p = s.server_path.to_string_lossy().to_string();
+                if widgets::figma_input_box(
+                    ui,
+                    egui::Id::new("cfg_srv_path"),
+                    &mut p,
+                    340.0,
+                    "",
+                    pal,
+                ) {
+                    s.server_path = std::path::PathBuf::from(p.trim());
                 }
-            }
-        });
-        ui.add_space(10.0);
-        ui.columns(2, |cols| {
-            widgets::figma_field_header(&mut cols[0], i18n::t(i18n::Key::LabelHost, lang), None, pal);
-            cols[0].add_space(4.0);
-            widgets::figma_input_box(&mut cols[0], egui::Id::new("cfg_host"), &mut s.host, 220.0, "127.0.0.1", pal);
-            cols[0].add_space(8.0);
-            widgets::figma_field_header(&mut cols[0], i18n::t(i18n::Key::LabelParallelSlots, lang), None, pal);
-            cols[0].add_space(4.0);
-            widgets::figma_drag_value(&mut cols[0], egui::Id::new("cfg_slots"), &mut s.parallel_slots, -1..=1024, 1.0, 120.0, "", pal);
-            if s.parallel_slots == 0 {
-                s.parallel_slots = 1;
-            }
+                if widgets::figma_auto_pill(
+                    ui,
+                    egui::Id::new("cfg_srv_browse"),
+                    i18n::t(i18n::Key::BtnBrowse, lang),
+                    false,
+                    true,
+                    pal,
+                )
+                .clicked()
+                {
+                    if let Some(path) = rfd::FileDialog::new()
+                        .add_filter("exe", &["exe"])
+                        .pick_file()
+                    {
+                        s.server_path = path;
+                    }
+                }
+            });
+            ui.add_space(10.0);
+            ui.columns(2, |cols| {
+                widgets::figma_field_header(
+                    &mut cols[0],
+                    i18n::t(i18n::Key::LabelHost, lang),
+                    None,
+                    pal,
+                );
+                cols[0].add_space(4.0);
+                widgets::figma_input_box(
+                    &mut cols[0],
+                    egui::Id::new("cfg_host"),
+                    &mut s.host,
+                    220.0,
+                    "127.0.0.1",
+                    pal,
+                );
+                cols[0].add_space(8.0);
+                widgets::figma_field_header(
+                    &mut cols[0],
+                    i18n::t(i18n::Key::LabelParallelSlots, lang),
+                    None,
+                    pal,
+                );
+                cols[0].add_space(4.0);
+                widgets::figma_drag_value(
+                    &mut cols[0],
+                    egui::Id::new("cfg_slots"),
+                    &mut s.parallel_slots,
+                    -1..=1024,
+                    1.0,
+                    120.0,
+                    "",
+                    pal,
+                );
+                if s.parallel_slots == 0 {
+                    s.parallel_slots = 1;
+                }
 
-            widgets::figma_field_header(&mut cols[1], i18n::t(i18n::Key::LabelPort, lang), None, pal);
-            cols[1].add_space(4.0);
-            widgets::figma_drag_value(&mut cols[1], egui::Id::new("cfg_port"), &mut s.port, 1..=65535, 1.0, 120.0, "", pal);
-            cols[1].add_space(8.0);
-            widgets::figma_field_header(&mut cols[1], i18n::t(i18n::Key::LabelAlias, lang), None, pal);
-            cols[1].add_space(4.0);
-            widgets::figma_input_box(&mut cols[1], egui::Id::new("cfg_alias"), &mut s.alias, 220.0, "", pal);
-        });
-        ui.add_space(10.0);
-        widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelApiKey, lang), None, pal);
-        ui.add_space(4.0);
-        widgets::figma_input_box(ui, egui::Id::new("cfg_ak"), &mut s.api_key, 320.0, "", pal);
-    });
+                widgets::figma_field_header(
+                    &mut cols[1],
+                    i18n::t(i18n::Key::LabelPort, lang),
+                    None,
+                    pal,
+                );
+                cols[1].add_space(4.0);
+                widgets::figma_drag_value(
+                    &mut cols[1],
+                    egui::Id::new("cfg_port"),
+                    &mut s.port,
+                    1..=65535,
+                    1.0,
+                    120.0,
+                    "",
+                    pal,
+                );
+                cols[1].add_space(8.0);
+                widgets::figma_field_header(
+                    &mut cols[1],
+                    i18n::t(i18n::Key::LabelAlias, lang),
+                    None,
+                    pal,
+                );
+                cols[1].add_space(4.0);
+                widgets::figma_input_box(
+                    &mut cols[1],
+                    egui::Id::new("cfg_alias"),
+                    &mut s.alias,
+                    220.0,
+                    "",
+                    pal,
+                );
+            });
+            ui.add_space(10.0);
+            widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelApiKey, lang), None, pal);
+            ui.add_space(4.0);
+            widgets::figma_input_box(ui, egui::Id::new("cfg_ak"), &mut s.api_key, 320.0, "", pal);
+        },
+    );
 }
 
 fn render_rpc_card(
@@ -1882,19 +1961,59 @@ fn render_rpc_card(
     widgets::figma_card(ui, i18n::t(i18n::Key::TabRpc, lang), pal, card_w, |ui| {
         widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelRpcEndpoints, lang), None, pal);
         ui.add_space(4.0);
-        widgets::figma_input_box(ui, egui::Id::new("cfg_rpce"), &mut s.rpc_endpoints, 340.0, "127.0.0.1:50052", pal);
+        widgets::figma_input_box(
+            ui,
+            egui::Id::new("cfg_rpce"),
+            &mut s.rpc_endpoints,
+            340.0,
+            "127.0.0.1:50052",
+            pal,
+        );
         ui.add_space(8.0);
         ui.columns(2, |cols| {
-            widgets::figma_field_header(&mut cols[0], i18n::t(i18n::Key::LabelRpcThreads, lang), None, pal);
+            widgets::figma_field_header(
+                &mut cols[0],
+                i18n::t(i18n::Key::LabelRpcThreads, lang),
+                None,
+                pal,
+            );
             cols[0].add_space(4.0);
-            widgets::figma_drag_value(&mut cols[0], egui::Id::new("cfg_rpct"), &mut s.rpc_threads, 1..=1024, 1.0, 120.0, "", pal);
+            widgets::figma_drag_value(
+                &mut cols[0],
+                egui::Id::new("cfg_rpct"),
+                &mut s.rpc_threads,
+                1..=1024,
+                1.0,
+                120.0,
+                "",
+                pal,
+            );
 
-            widgets::figma_field_header(&mut cols[1], i18n::t(i18n::Key::LabelRpcDevice, lang), None, pal);
+            widgets::figma_field_header(
+                &mut cols[1],
+                i18n::t(i18n::Key::LabelRpcDevice, lang),
+                None,
+                pal,
+            );
             cols[1].add_space(4.0);
-            widgets::figma_input_box(&mut cols[1], egui::Id::new("cfg_rpcd"), &mut s.rpc_device, 200.0, "", pal);
+            widgets::figma_input_box(
+                &mut cols[1],
+                egui::Id::new("cfg_rpcd"),
+                &mut s.rpc_device,
+                200.0,
+                "",
+                pal,
+            );
         });
         ui.add_space(8.0);
-        widgets::figma_toggle_row(ui, egui::Id::new("cfg_rpcc"), &mut s.rpc_cache, i18n::t(i18n::Key::LabelRpcCache, lang), None, pal);
+        widgets::figma_toggle_row(
+            ui,
+            egui::Id::new("cfg_rpcc"),
+            &mut s.rpc_cache,
+            i18n::t(i18n::Key::LabelRpcCache, lang),
+            None,
+            pal,
+        );
     });
 }
 

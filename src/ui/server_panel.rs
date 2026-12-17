@@ -166,9 +166,12 @@ pub fn render(
                         settings.llama_cpp_type == Some(LlamaCppType::Kvmem),
                     ),
                 ];
-                if let Some(sel) =
-                    widgets::figma_chip_group(&mut cols[0], Id::new("srv_type_grp"), &type_opts, pal)
-                {
+                if let Some(sel) = widgets::figma_chip_group(
+                    &mut cols[0],
+                    Id::new("srv_type_grp"),
+                    &type_opts,
+                    pal,
+                ) {
                     settings.llama_cpp_type = match sel {
                         0 => None,
                         1 => Some(LlamaCppType::Standard),
@@ -204,7 +207,8 @@ pub fn render(
                     &branch_opts,
                     pal,
                 ) {
-                    settings.llama_branch = ["main", "lemonade_rocm", "turboquant"][sel].to_string();
+                    settings.llama_branch =
+                        ["main", "lemonade_rocm", "turboquant"][sel].to_string();
                 }
 
                 let is_lemonade = settings.llama_branch == "lemonade_rocm";
@@ -233,10 +237,14 @@ pub fn render(
                             settings.release_channel == "preview",
                         ),
                     ];
-                    if let Some(sel) =
-                        widgets::figma_chip_group(&mut cols[0], Id::new("srv_ch_grp"), &ch_opts, pal)
-                    {
-                        settings.release_channel = if sel == 0 { "stable" } else { "preview" }.to_string();
+                    if let Some(sel) = widgets::figma_chip_group(
+                        &mut cols[0],
+                        Id::new("srv_ch_grp"),
+                        &ch_opts,
+                        pal,
+                    ) {
+                        settings.release_channel =
+                            if sel == 0 { "stable" } else { "preview" }.to_string();
                     }
                 }
 
@@ -269,8 +277,11 @@ pub fn render(
                         settings.rocm_gpu_target = targets[sel].0.to_string();
                     }
                 } else {
-                    if settings.download_variant == "gpu" || settings.download_variant == "rocm_lemonade" {
-                        settings.download_variant = if is_linux { "vulkan" } else { "cuda124" }.to_string();
+                    if settings.download_variant == "gpu"
+                        || settings.download_variant == "rocm_lemonade"
+                    {
+                        settings.download_variant =
+                            if is_linux { "vulkan" } else { "cuda124" }.to_string();
                     }
                     widgets::figma_field_header(
                         &mut cols[1],
@@ -279,7 +290,8 @@ pub fn render(
                         pal,
                     );
                     cols[1].add_space(6.0);
-                    let mut vlist: Vec<(&str, &str)> = vec![("cpu", i18n::t(i18n::Key::VariantCpu, lang))];
+                    let mut vlist: Vec<(&str, &str)> =
+                        vec![("cpu", i18n::t(i18n::Key::VariantCpu, lang))];
                     if !is_linux {
                         vlist.push(("cuda124", i18n::t(i18n::Key::VariantGpuCuda, lang)));
                         vlist.push(("cuda133", i18n::t(i18n::Key::VariantGpuCuda133, lang)));
@@ -305,7 +317,8 @@ pub fn render(
 
                 if cfg!(target_os = "windows")
                     && !is_turboquant
-                    && (settings.download_variant == "cuda124" || settings.download_variant == "cuda133")
+                    && (settings.download_variant == "cuda124"
+                        || settings.download_variant == "cuda133")
                 {
                     cols[1].add_space(10.0);
                     widgets::figma_toggle_row(
@@ -425,7 +438,9 @@ pub fn render(
 
                 match &snapshot.state {
                     crate::downloader::DownloadState::Running => {
-                        cols[1].ctx().request_repaint_after(std::time::Duration::from_millis(80));
+                        cols[1]
+                            .ctx()
+                            .request_repaint_after(std::time::Duration::from_millis(80));
                         let phase_key = match snapshot.phase {
                             crate::downloader::Phase::FetchingRelease => i18n::Key::DlPhaseFetching,
                             crate::downloader::Phase::Downloading => i18n::Key::DlPhaseDownloading,
@@ -434,7 +449,13 @@ pub fn render(
                         };
                         let ratio = snapshot
                             .total
-                            .map(|t| if t > 0 { snapshot.done as f32 / t as f32 } else { 0.0 })
+                            .map(|t| {
+                                if t > 0 {
+                                    snapshot.done as f32 / t as f32
+                                } else {
+                                    0.0
+                                }
+                            })
                             .unwrap_or(0.0);
                         cols[1].add_space(8.0);
                         cols[1].label(
@@ -480,9 +501,7 @@ pub fn render(
                             format!("{}: {}", i18n::t(i18n::Key::DlFailed, lang), msg)
                         };
                         cols[1].add_space(6.0);
-                        cols[1].label(
-                            egui::RichText::new(disp).size(12.5).color(pal.danger_red),
-                        );
+                        cols[1].label(egui::RichText::new(disp).size(12.5).color(pal.danger_red));
                     }
                     crate::downloader::DownloadState::Idle => {}
                 }
@@ -839,7 +858,8 @@ pub fn render(
                                 if settings.rpc_endpoints.is_empty() {
                                     settings.rpc_endpoints = addr;
                                 } else {
-                                    settings.rpc_endpoints = format!("{},{}", settings.rpc_endpoints, addr);
+                                    settings.rpc_endpoints =
+                                        format!("{},{}", settings.rpc_endpoints, addr);
                                 }
                             }
                             settings.rpc_endpoint_input.clear();
@@ -860,7 +880,8 @@ pub fn render(
                         if settings.rpc_endpoints.is_empty() {
                             settings.rpc_endpoints = local_addr;
                         } else {
-                            settings.rpc_endpoints = format!("{},{}", settings.rpc_endpoints, local_addr);
+                            settings.rpc_endpoints =
+                                format!("{},{}", settings.rpc_endpoints, local_addr);
                         }
                     }
                 });

@@ -733,8 +733,16 @@ fn run_download(
     let mirror_first = crate::geo::should_use_mirror_first();
     log::info!(
         "[download] 智能镜像选择: 地理位置检测 = {} ({})",
-        if mirror_first { "中国大陆" } else { "其他地区" },
-        if mirror_first { "镜像源 → 官方源" } else { "官方源 → 镜像源" }
+        if mirror_first {
+            "中国大陆"
+        } else {
+            "其他地区"
+        },
+        if mirror_first {
+            "镜像源 → 官方源"
+        } else {
+            "官方源 → 镜像源"
+        }
     );
     let archive_path = match download_asset_with_fallback(
         asset,
@@ -1554,7 +1562,9 @@ mod tests {
 
     #[test]
     fn test_api_base_for_branch_consistency() {
-        assert!(api_base_for_branch("turboquant").contains("AtomicBot-ai/atomic-llama-cpp-turboquant"));
+        assert!(
+            api_base_for_branch("turboquant").contains("AtomicBot-ai/atomic-llama-cpp-turboquant")
+        );
         assert!(api_base_for_branch("lemonade_rocm").contains("lemonade-sdk/llamacpp-rocm"));
         assert!(api_base_for_branch("main").contains("ggml-org/llama.cpp"));
     }

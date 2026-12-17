@@ -1,8 +1,8 @@
 use crate::build::{BuildHandle, BuildLog, CloneHandle};
 use crate::config::settings::{AppSettings, SettingsManager};
 use crate::downloader::DownloadHandle;
-use crate::engine::rpc::{RpcManager, RpcState};
 use crate::engine::router::RouterHandle;
+use crate::engine::rpc::{RpcManager, RpcState};
 use crate::engine::server::{ServerManager, ServerState};
 use crate::env_check::{self, EnvCheckHandle, EnvCheckState};
 use crate::i18n::{self, Language};
@@ -12,9 +12,9 @@ use crate::spacing_debugger::SpacingDebugger;
 use crate::telemetry::TelemetryHandle;
 use crate::theme::Palette;
 use crate::ui::launch_screen::draw_launch_screen;
+use crate::ui::model_panel;
 use crate::ui::shell_state::{NavPage, ScreenMode, TransitionKind, UiShellState};
 use crate::ui::workbench::{draw_workbench, WorkbenchContext};
-use crate::ui::model_panel;
 
 pub struct LlamaLauncherApp {
     settings: AppSettings,
@@ -127,7 +127,9 @@ impl LlamaLauncherApp {
                 settings
                     .presets
                     .iter()
-                    .find(|p| !p.model_path.as_os_str().is_empty() && p.model_path == settings.model_path)
+                    .find(|p| {
+                        !p.model_path.as_os_str().is_empty() && p.model_path == settings.model_path
+                    })
                     .map(|p| p.name.clone())
             })
             .or_else(|| settings.presets.first().map(|p| p.name.clone()));
@@ -288,7 +290,8 @@ impl eframe::App for LlamaLauncherApp {
         // 跟随系统模式：零子进程低开销轮询系统主题，并保证首次切换即刻同步
         if self.settings.theme_mode == "auto" {
             let now_theme = ctx.input(|i| i.time);
-            if self.last_system_dark.is_none() || (now_theme - self.last_system_theme_check_at) >= 1.5
+            if self.last_system_dark.is_none()
+                || (now_theme - self.last_system_theme_check_at) >= 1.5
             {
                 self.last_system_theme_check_at = now_theme;
                 self.last_system_dark = Some(detect_system_dark(ctx));
@@ -330,7 +333,10 @@ impl eframe::App for LlamaLauncherApp {
         self.rpc_manager.poll();
 
         // Router 能力探测（启用 router 后一次性探测 server 是否支持）
-        if self.settings.router_mode && !self.router_probed && !self.settings.server_path.as_os_str().is_empty() {
+        if self.settings.router_mode
+            && !self.router_probed
+            && !self.settings.server_path.as_os_str().is_empty()
+        {
             self.router_probed = true;
             self.router_handle
                 .probe_support(self.settings.server_path.clone());
@@ -615,7 +621,7 @@ impl eframe::App for LlamaLauncherApp {
         }
     }
 
-/// 透明窗口依赖全透明清屏色，避免无边框 16px 圆角外缘透出不透明边角。
+    /// 透明窗口依赖全透明清屏色，避免无边框 16px 圆角外缘透出不透明边角。
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         [0.0, 0.0, 0.0, 0.0]
     }
@@ -951,12 +957,11 @@ fn detect_system_dark(ctx: &egui::Context) -> bool {
             ) -> i32;
         }
 
-        let subkey: Vec<u16> = OsStr::new(
-            "Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
-        )
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
+        let subkey: Vec<u16> =
+            OsStr::new("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+                .encode_wide()
+                .chain(Some(0))
+                .collect();
         let val_name: Vec<u16> = OsStr::new("AppsUseLightTheme")
             .encode_wide()
             .chain(Some(0))

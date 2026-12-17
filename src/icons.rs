@@ -57,19 +57,21 @@ fn tokenize_svg_path(d: &str) -> Vec<String> {
     tokens
 }
 
-fn flatten_cubic(p0: SubpathPt, p1: SubpathPt, p2: SubpathPt, p3: SubpathPt, out: &mut Vec<SubpathPt>) {
+fn flatten_cubic(
+    p0: SubpathPt,
+    p1: SubpathPt,
+    p2: SubpathPt,
+    p3: SubpathPt,
+    out: &mut Vec<SubpathPt>,
+) {
     const STEPS: usize = 12;
     for s in 1..=STEPS {
         let t = s as f32 / STEPS as f32;
         let u = 1.0 - t;
-        let x = u * u * u * p0.x
-            + 3.0 * u * u * t * p1.x
-            + 3.0 * u * t * t * p2.x
-            + t * t * t * p3.x;
-        let y = u * u * u * p0.y
-            + 3.0 * u * u * t * p1.y
-            + 3.0 * u * t * t * p2.y
-            + t * t * t * p3.y;
+        let x =
+            u * u * u * p0.x + 3.0 * u * u * t * p1.x + 3.0 * u * t * t * p2.x + t * t * t * p3.x;
+        let y =
+            u * u * u * p0.y + 3.0 * u * u * t * p1.y + 3.0 * u * t * t * p2.y + t * t * t * p3.y;
         out.push(SubpathPt { x, y });
     }
 }
@@ -121,7 +123,10 @@ fn parse_svg_subpaths(d: &str) -> Vec<(Vec<SubpathPt>, bool)> {
                 let x = read_f(&tokens, &mut i);
                 let y = read_f(&tokens, &mut i);
                 cur = if cmd == 'm' {
-                    SubpathPt { x: cur.x + x, y: cur.y + y }
+                    SubpathPt {
+                        x: cur.x + x,
+                        y: cur.y + y,
+                    }
                 } else {
                     SubpathPt { x, y }
                 };
@@ -133,7 +138,10 @@ fn parse_svg_subpaths(d: &str) -> Vec<(Vec<SubpathPt>, bool)> {
                 let x = read_f(&tokens, &mut i);
                 let y = read_f(&tokens, &mut i);
                 cur = if cmd == 'l' {
-                    SubpathPt { x: cur.x + x, y: cur.y + y }
+                    SubpathPt {
+                        x: cur.x + x,
+                        y: cur.y + y,
+                    }
                 } else {
                     SubpathPt { x, y }
                 };
@@ -156,8 +164,14 @@ fn parse_svg_subpaths(d: &str) -> Vec<(Vec<SubpathPt>, bool)> {
                 let y2 = read_f(&tokens, &mut i);
                 let (p1, p2) = if cmd == 'q' {
                     (
-                        SubpathPt { x: cur.x + x1, y: cur.y + y1 },
-                        SubpathPt { x: cur.x + x2, y: cur.y + y2 },
+                        SubpathPt {
+                            x: cur.x + x1,
+                            y: cur.y + y1,
+                        },
+                        SubpathPt {
+                            x: cur.x + x2,
+                            y: cur.y + y2,
+                        },
                     )
                 } else {
                     (SubpathPt { x: x1, y: y1 }, SubpathPt { x: x2, y: y2 })
@@ -174,9 +188,18 @@ fn parse_svg_subpaths(d: &str) -> Vec<(Vec<SubpathPt>, bool)> {
                 let y3 = read_f(&tokens, &mut i);
                 let (p1, p2, p3) = if cmd == 'c' {
                     (
-                        SubpathPt { x: cur.x + x1, y: cur.y + y1 },
-                        SubpathPt { x: cur.x + x2, y: cur.y + y2 },
-                        SubpathPt { x: cur.x + x3, y: cur.y + y3 },
+                        SubpathPt {
+                            x: cur.x + x1,
+                            y: cur.y + y1,
+                        },
+                        SubpathPt {
+                            x: cur.x + x2,
+                            y: cur.y + y2,
+                        },
+                        SubpathPt {
+                            x: cur.x + x3,
+                            y: cur.y + y3,
+                        },
                     )
                 } else {
                     (
@@ -425,7 +448,8 @@ pub fn render_brand_icon_rgba(sz: usize) -> Vec<u8> {
             let y = (py as f32 + 0.5 - half).abs();
             let qx = (x - inner_b).max(0.0);
             let qy = (y - inner_b).max(0.0);
-            let dist = (qx * qx + qy * qy).sqrt() + (x - inner_b).max(y - inner_b).min(0.0) - radius;
+            let dist =
+                (qx * qx + qy * qy).sqrt() + (x - inner_b).max(y - inner_b).min(0.0) - radius;
             let cov = (0.65 - dist).clamp(0.0, 1.0);
             if cov > 0.0 {
                 let idx = (py * sz + px) * 4;
@@ -701,7 +725,10 @@ pub fn paint_search_icon(painter: &Painter, rect: Rect, color: Color32) {
     painter.circle_stroke(c, r, Stroke::new(1.9 * s, color));
     let dir = Vec2::splat(std::f32::consts::FRAC_1_SQRT_2);
     painter.line_segment(
-        [c + dir * (r + 0.3 * s), rect.min + Vec2::new(17.2 * s, 17.2 * s)],
+        [
+            c + dir * (r + 0.3 * s),
+            rect.min + Vec2::new(17.2 * s, 17.2 * s),
+        ],
         Stroke::new(2.1 * s, color),
     );
 }
@@ -712,7 +739,10 @@ pub fn paint_service_icon(painter: &Painter, rect: Rect, color: Color32) {
     let sy = rect.height() / 16.0;
     let p = |x: f32, y: f32| rect.min + Vec2::new(x * sx, y * sy);
     let st = Stroke::new(1.8 * sy.min(sx), color);
-    painter.add(PathShape::line(vec![p(7.0, 6.0), p(7.0, 11.0), p(12.0, 11.0)], st));
+    painter.add(PathShape::line(
+        vec![p(7.0, 6.0), p(7.0, 11.0), p(12.0, 11.0)],
+        st,
+    ));
     painter.add(PathShape::line(
         vec![p(1.0, 6.0), p(6.92, 6.0), p(6.92, 1.0), p(12.0, 1.0)],
         st,
@@ -744,7 +774,11 @@ pub fn paint_copy_icon(painter: &Painter, rect: Rect, color: Color32) {
     let back = Rect::from_min_size(rect.min + Vec2::new(4.0, 1.5), Vec2::splat(9.0));
     painter.rect_stroke(back, CornerRadius::same(2), st, egui::StrokeKind::Inside);
     let front = Rect::from_min_size(rect.min + Vec2::new(1.5, 4.0), Vec2::splat(9.0));
-    painter.rect_filled(front, CornerRadius::same(2), Color32::from_rgb(0x2C, 0x2C, 0x2E));
+    painter.rect_filled(
+        front,
+        CornerRadius::same(2),
+        Color32::from_rgb(0x2C, 0x2C, 0x2E),
+    );
     painter.rect_stroke(front, CornerRadius::same(2), st, egui::StrokeKind::Inside);
 }
 

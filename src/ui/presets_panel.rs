@@ -52,7 +52,13 @@ pub fn ui(
         .presets
         .iter()
         .enumerate()
-        .filter(|(_, p)| if shell.presets_tab == 0 { !p.imported } else { p.imported })
+        .filter(|(_, p)| {
+            if shell.presets_tab == 0 {
+                !p.imported
+            } else {
+                p.imported
+            }
+        })
         .map(|(i, _)| i)
         .collect();
 
@@ -74,8 +80,8 @@ pub fn ui(
             2
         };
         let max_single = if cols == 2 { 520.0 } else { 390.0 };
-        let single_w = ((card_w - gap * (cols as f32 - 1.0) - 18.0) / cols as f32)
-            .clamp(320.0, max_single);
+        let single_w =
+            ((card_w - gap * (cols as f32 - 1.0) - 18.0) / cols as f32).clamp(320.0, max_single);
         let active_idx = shell.active_preset_index(settings);
 
         let mut action_load: Option<usize> = None;
@@ -283,7 +289,10 @@ pub fn ui(
         )
         .clicked()
         {
-            if let Some(path) = rfd::FileDialog::new().add_filter("JSON", &["json"]).pick_file() {
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .pick_file()
+            {
                 match std::fs::read_to_string(&path) {
                     Ok(content) => match import_params_json(&content, settings) {
                         Ok(()) => {
@@ -325,7 +334,12 @@ pub fn ui(
             240.0,
             pal,
             |ui, _| {
-                widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelPresetName, lang), None, pal);
+                widgets::figma_field_header(
+                    ui,
+                    i18n::t(i18n::Key::LabelPresetName, lang),
+                    None,
+                    pal,
+                );
                 ui.add_space(6.0);
                 let mut draft = input_cell.borrow_mut();
                 let resp = widgets::figma_input_box(
@@ -414,13 +428,14 @@ pub fn ui(
                     let msg = if zh {
                         format!("确定要删除预设「{}」吗？\n删除后将无法恢复。", del_name)
                     } else {
-                        format!("Delete preset \"{}\"?\nThis action cannot be undone.", del_name)
+                        format!(
+                            "Delete preset \"{}\"?\nThis action cannot be undone.",
+                            del_name
+                        )
                     };
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(msg).size(13.5).color(pal.text_soft),
-                        )
-                        .wrap(),
+                        egui::Label::new(egui::RichText::new(msg).size(13.5).color(pal.text_soft))
+                            .wrap(),
                     );
                 });
             },
@@ -486,7 +501,13 @@ pub fn ui(
     // 分享 / 引入 / 独立配置 / 依赖声明 / Linux Service 弹窗
     share_window(ui.ctx(), settings, share, lang);
     config_window(ui.ctx(), settings, config, share, lang);
-    decl_window(ui.ctx(), settings.dark_mode, &settings.accent_color, share, lang);
+    decl_window(
+        ui.ctx(),
+        settings.dark_mode,
+        &settings.accent_color,
+        share,
+        lang,
+    );
     draw_linux_service_modal(ui.ctx(), settings, server_manager, lang, pal);
 
     request
@@ -553,349 +574,447 @@ fn draw_preset_card(
                             Vec2::new(inner_w, 28.0),
                             egui::Layout::left_to_right(egui::Align::Center),
                             |ui| {
-                let is_editing = shell
-                    .editing_preset_name
-                    .as_ref()
-                    .is_some_and(|(ei, _)| *ei == idx);
-                if is_editing {
-                    if let Some((_, ref mut draft_name)) = shell.editing_preset_name {
-                        let edit_id = Id::new(("preset_rename_inline", idx));
-                        let (er, _) =
-                            ui.allocate_exact_size(Vec2::new(186.0, 28.0), Sense::hover());
-                        ui.painter()
-                            .rect_filled(er, CornerRadius::same(8), pal.bg_input);
-                        ui.painter().rect_stroke(
-                            er,
-                            CornerRadius::same(8),
-                            Stroke::new(1.0, pal.accent),
-                            egui::StrokeKind::Inside,
-                        );
-                        let inner = er.shrink2(Vec2::new(8.0, 3.0));
-                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner));
-                        let resp = child.add_sized(
-                            inner.size(),
-                            egui::TextEdit::singleline(draft_name)
-                                .id(edit_id)
-                                .font(FontId::proportional(15.0))
-                                .text_color(pal.text_primary)
-                                .frame(egui::Frame::NONE),
-                        );
-                        if !resp.has_focus() {
-                            resp.request_focus();
-                        }
-                        let clicked_elsewhere = ui.ctx().input(|i| {
-                            i.key_pressed(egui::Key::Enter)
-                                || (i.pointer.primary_pressed()
-                                    && i.pointer
-                                        .interact_pos()
-                                        .is_some_and(|p| !er.contains(p)))
-                        });
-                        if clicked_elsewhere {
-                            let new_name = draft_name.trim().to_string();
-                            if !new_name.is_empty() {
-                                let old_name = settings.presets[idx].name.clone();
-                                settings.presets[idx].name = new_name.clone();
-                                if settings.auto_start_preset_name.as_deref() == Some(old_name.as_str()) {
-                                    settings.auto_start_preset_name = Some(new_name.clone());
+                                let is_editing = shell
+                                    .editing_preset_name
+                                    .as_ref()
+                                    .is_some_and(|(ei, _)| *ei == idx);
+                                if is_editing {
+                                    if let Some((_, ref mut draft_name)) = shell.editing_preset_name
+                                    {
+                                        let edit_id = Id::new(("preset_rename_inline", idx));
+                                        let (er, _) = ui.allocate_exact_size(
+                                            Vec2::new(186.0, 28.0),
+                                            Sense::hover(),
+                                        );
+                                        ui.painter().rect_filled(
+                                            er,
+                                            CornerRadius::same(8),
+                                            pal.bg_input,
+                                        );
+                                        ui.painter().rect_stroke(
+                                            er,
+                                            CornerRadius::same(8),
+                                            Stroke::new(1.0, pal.accent),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        let inner = er.shrink2(Vec2::new(8.0, 3.0));
+                                        let mut child =
+                                            ui.new_child(egui::UiBuilder::new().max_rect(inner));
+                                        let resp = child.add_sized(
+                                            inner.size(),
+                                            egui::TextEdit::singleline(draft_name)
+                                                .id(edit_id)
+                                                .font(FontId::proportional(15.0))
+                                                .text_color(pal.text_primary)
+                                                .frame(egui::Frame::NONE),
+                                        );
+                                        if !resp.has_focus() {
+                                            resp.request_focus();
+                                        }
+                                        let clicked_elsewhere = ui.ctx().input(|i| {
+                                            i.key_pressed(egui::Key::Enter)
+                                                || (i.pointer.primary_pressed()
+                                                    && i.pointer
+                                                        .interact_pos()
+                                                        .is_some_and(|p| !er.contains(p)))
+                                        });
+                                        if clicked_elsewhere {
+                                            let new_name = draft_name.trim().to_string();
+                                            if !new_name.is_empty() {
+                                                let old_name = settings.presets[idx].name.clone();
+                                                settings.presets[idx].name = new_name.clone();
+                                                if settings.auto_start_preset_name.as_deref()
+                                                    == Some(old_name.as_str())
+                                                {
+                                                    settings.auto_start_preset_name =
+                                                        Some(new_name.clone());
+                                                }
+                                                if shell.active_preset_name.as_deref()
+                                                    == Some(old_name.as_str())
+                                                {
+                                                    shell.active_preset_name = Some(new_name);
+                                                }
+                                            }
+                                            shell.editing_preset_name = None;
+                                        }
+                                    }
+                                } else {
+                                    let lbl = ui.add(
+                                        egui::Label::new(
+                                            egui::RichText::new(truncate_chars(&preset_name, 20))
+                                                .size(19.0)
+                                                .color(pal.text_primary),
+                                        )
+                                        .sense(Sense::click()),
+                                    );
+                                    if lbl.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if lbl.clicked() {
+                                        shell.editing_preset_name =
+                                            Some((idx, preset_name.clone()));
+                                    }
                                 }
-                                if shell.active_preset_name.as_deref() == Some(old_name.as_str()) {
-                                    shell.active_preset_name = Some(new_name);
-                                }
-                            }
-                            shell.editing_preset_name = None;
-                        }
-                    }
-                } else {
-                    let lbl = ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(truncate_chars(&preset_name, 20))
-                                .size(19.0)
-                                .color(pal.text_primary),
-                        )
-                        .sense(Sense::click()),
-                    );
-                    if lbl.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if lbl.clicked() {
-                        shell.editing_preset_name = Some((idx, preset_name.clone()));
-                    }
-                }
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let (cr, cresp) = ui.allocate_exact_size(Vec2::new(78.0, 22.0), Sense::click());
-                    ui.painter()
-                        .circle_filled(Pos2::new(cr.right() - 8.0, cr.center().y), 4.5, dot_col);
-                    ui.painter().text(
-                        Pos2::new(cr.right() - 18.0, cr.center().y),
-                        Align2::RIGHT_CENTER,
-                        i18n::t(i18n::Key::V3PresetColorLabel, lang),
-                        FontId::proportional(11.0),
-                        if cresp.hovered() {
-                            pal.text_primary
-                        } else {
-                            pal.text_muted
-                        },
-                    );
-                    if cresp.hovered() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                    }
-                    if cresp.clicked() {
-                        *open_color_for = Some((idx, Pos2::new(cr.right(), cr.bottom() + 6.0)));
-                    }
-                });
-                        });
-
-            // 副标题：模型文件名 + 引入/自启动标识（固定 inner_w 宽度，长名称自动截断，防止撑宽卡片）
-            ui.add_space(4.0);
-            ui.allocate_ui_with_layout(
-                Vec2::new(inner_w, 22.0),
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let mut auto = is_auto;
-                    if ui
-                        .checkbox(
-                            &mut auto,
-                            egui::RichText::new(i18n::t(i18n::Key::CheckboxAutoStartPreset, lang))
-                                .size(11.5)
-                                .color(pal.text_muted),
-                        )
-                        .changed()
-                    {
-                        *action_toggle_auto = Some(idx);
-                    }
-                    if is_imported {
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(i18n::t(i18n::Key::ImportedTag, lang))
-                                        .size(11.0)
-                                        .color(pal.accent),
-                                )
-                                .fill(Color32::TRANSPARENT)
-                                .stroke(Stroke::new(1.0, pal.accent))
-                                .corner_radius(CornerRadius::same(5)),
-                            )
-                            .clicked()
-                        {
-                            *action_config = Some(settings.presets[idx].clone());
-                        }
-                    }
-                    ui.with_layout(
-                        egui::Layout::left_to_right(egui::Align::Center),
-                        |ui| {
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(&model_label)
-                                        .size(13.0)
-                                        .color(pal.text_soft),
-                                )
-                                .truncate(),
-                            );
-                        },
-                    );
-                },
-            );
-
-            ui.add_space(10.0);
-
-            // ── 中下区：左侧 复制/粘贴矩阵 + 右侧 删除/编辑/分享/启动（显式零垂直间距，确保底边严格对齐）──
-            ui.horizontal_top(|ui| {
-                let left_col_w = 186.0_f32;
-                let right_col_w = 88.0_f32;
-                let copy_cx = 112.0_f32;
-                let paste_cx = 148.0_f32;
-                let zh = matches!(lang, Language::Zh);
-
-                // 左侧 Copy / Paste 表（总高 = 18 + 4 + 7*21 = 169px）
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.set_min_width(left_col_w);
-                    ui.set_max_width(left_col_w);
-
-                    let (hdr_r, _) =
-                        ui.allocate_exact_size(Vec2::new(left_col_w, 18.0), Sense::hover());
-                    ui.painter().text(
-                        Pos2::new(hdr_r.left() + copy_cx, hdr_r.center().y),
-                        Align2::CENTER_CENTER,
-                        i18n::t(i18n::Key::V3PresetCopyCol, lang),
-                        FontId::proportional(10.5),
-                        pal.text_dim,
-                    );
-                    ui.painter().text(
-                        Pos2::new(hdr_r.left() + paste_cx, hdr_r.center().y),
-                        Align2::CENTER_CENTER,
-                        i18n::t(i18n::Key::V3PresetPasteCol, lang),
-                        FontId::proportional(10.5),
-                        pal.text_dim,
-                    );
-                    ui.add_space(4.0);
-
-                    let display_rows: [(&str, PresetCopyScope, bool); 7] = [
-                        (if zh { "服务配置" } else { "Service" }, PresetCopyScope::ServiceAll, false),
-                        (if zh { "服务器" } else { "Server" }, PresetCopyScope::Server, true),
-                        (if zh { "远程调用" } else { "Remote RPC" }, PresetCopyScope::Rpc, true),
-                        (if zh { "模型配置" } else { "ModelCfg" }, PresetCopyScope::ModelAll, false),
-                        (if zh { "模型" } else { "Model" }, PresetCopyScope::Model, true),
-                        (if zh { "参数" } else { "Params" }, PresetCopyScope::Params, true),
-                        (if zh { "MCP管理" } else { "MCP" }, PresetCopyScope::Mcp, true),
-                    ];
-
-                    for (r_idx, &(label, scope, indent)) in display_rows.iter().enumerate() {
-                        let (row_r, _) =
-                            ui.allocate_exact_size(Vec2::new(left_col_w, 21.0), Sense::hover());
-                        let text_x = row_r.left() + if indent { 10.0 } else { 0.0 };
-                        ui.painter().text(
-                            Pos2::new(text_x, row_r.center().y),
-                            Align2::LEFT_CENTER,
-                            label,
-                            FontId::proportional(11.5),
-                            if indent { pal.text_muted } else { pal.text_soft },
-                        );
-
-                        let can_paste = shell
-                            .preset_clipboard
-                            .as_ref()
-                            .is_some_and(|(s, _)| *s == scope);
-                        let cp_rect = Rect::from_center_size(
-                            Pos2::new(row_r.left() + copy_cx, row_r.center().y),
-                            Vec2::splat(16.0),
-                        );
-                        let cp_resp = ui.interact(
-                            cp_rect,
-                            Id::new(("preset_cp", idx, r_idx)),
-                            Sense::click(),
-                        );
-                        let cp_col = if cp_resp.hovered() {
-                            pal.accent
-                        } else {
-                            pal.text_muted
-                        };
-                        ui.painter().rect_stroke(
-                            Rect::from_center_size(cp_rect.center(), Vec2::new(9.0, 11.0)),
-                            CornerRadius::same(2),
-                            Stroke::new(1.1, cp_col),
-                            egui::StrokeKind::Inside,
-                        );
-                        if cp_resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if cp_resp.clicked() {
-                            *action_copy = Some((idx, scope));
-                        }
-
-                        let pa_rect = Rect::from_center_size(
-                            Pos2::new(row_r.left() + paste_cx, row_r.center().y),
-                            Vec2::splat(16.0),
-                        );
-                        let pa_resp = ui.interact(
-                            pa_rect,
-                            Id::new(("preset_pa", idx, r_idx)),
-                            Sense::click(),
-                        );
-                        let pa_col = if !can_paste {
-                            pal.text_dim
-                        } else if pa_resp.hovered() {
-                            pal.accent
-                        } else {
-                            pal.text_soft
-                        };
-                        ui.painter()
-                            .circle_stroke(pa_rect.center(), 6.0, Stroke::new(1.1, pa_col));
-                        ui.painter().text(
-                            pa_rect.center() + Vec2::new(0.0, -0.5),
-                            Align2::CENTER_CENTER,
-                            "+",
-                            FontId::proportional(10.5),
-                            pa_col,
-                        );
-                        if pa_resp.hovered() && can_paste {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if pa_resp.clicked() && can_paste {
-                            *action_paste = Some((idx, scope));
-                        }
-                        let _ = id_tag(idx, r_idx);
-                    }
-                });
-
-                // 右侧动作链接列（65 + 4*26 = 169px，与左侧最后一行 MCP管理 底边精准平齐）
-                let mid_gap = (inner_w - left_col_w - right_col_w).max(8.0);
-                ui.add_space(mid_gap);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(right_col_w, 169.0),
-                    egui::Layout::top_down(egui::Align::Min),
-                    |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        ui.add_space(65.0);
-                        let act_row = |ui: &mut Ui, label: &str, suffix: &str, id_s: (&str, usize), highlight: bool| -> bool {
-                            let (r, resp) = ui.allocate_exact_size(Vec2::new(right_col_w, 26.0), Sense::click());
-                            let col = if highlight && resp.hovered() {
-                                pal.accent
-                            } else if resp.hovered() {
-                                pal.text_primary
-                            } else {
-                                pal.text_soft
-                            };
-                            ui.painter().text(
-                                Pos2::new(r.left() + 6.0, r.center().y),
-                                Align2::LEFT_CENTER,
-                                label,
-                                FontId::proportional(13.0),
-                                col,
-                            );
-                            if suffix == ">" {
-                                paint_chevron(
-                                    ui.painter(),
-                                    Pos2::new(r.right() - 8.0, r.center().y),
-                                    8.0,
-                                    ChevronDir::Right,
-                                    Stroke::new(1.3, col),
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let (cr, cresp) = ui.allocate_exact_size(
+                                            Vec2::new(78.0, 22.0),
+                                            Sense::click(),
+                                        );
+                                        ui.painter().circle_filled(
+                                            Pos2::new(cr.right() - 8.0, cr.center().y),
+                                            4.5,
+                                            dot_col,
+                                        );
+                                        ui.painter().text(
+                                            Pos2::new(cr.right() - 18.0, cr.center().y),
+                                            Align2::RIGHT_CENTER,
+                                            i18n::t(i18n::Key::V3PresetColorLabel, lang),
+                                            FontId::proportional(11.0),
+                                            if cresp.hovered() {
+                                                pal.text_primary
+                                            } else {
+                                                pal.text_muted
+                                            },
+                                        );
+                                        if cresp.hovered() {
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        if cresp.clicked() {
+                                            *open_color_for = Some((
+                                                idx,
+                                                Pos2::new(cr.right(), cr.bottom() + 6.0),
+                                            ));
+                                        }
+                                    },
                                 );
-                            } else {
+                            },
+                        );
+
+                        // 副标题：模型文件名 + 引入/自启动标识（固定 inner_w 宽度，长名称自动截断，防止撑宽卡片）
+                        ui.add_space(4.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(inner_w, 22.0),
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 6.0;
+                                let mut auto = is_auto;
+                                if ui
+                                    .checkbox(
+                                        &mut auto,
+                                        egui::RichText::new(i18n::t(
+                                            i18n::Key::CheckboxAutoStartPreset,
+                                            lang,
+                                        ))
+                                        .size(11.5)
+                                        .color(pal.text_muted),
+                                    )
+                                    .changed()
+                                {
+                                    *action_toggle_auto = Some(idx);
+                                }
+                                if is_imported {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new(i18n::t(
+                                                    i18n::Key::ImportedTag,
+                                                    lang,
+                                                ))
+                                                .size(11.0)
+                                                .color(pal.accent),
+                                            )
+                                            .fill(Color32::TRANSPARENT)
+                                            .stroke(Stroke::new(1.0, pal.accent))
+                                            .corner_radius(CornerRadius::same(5)),
+                                        )
+                                        .clicked()
+                                    {
+                                        *action_config = Some(settings.presets[idx].clone());
+                                    }
+                                }
+                                ui.with_layout(
+                                    egui::Layout::left_to_right(egui::Align::Center),
+                                    |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                egui::RichText::new(&model_label)
+                                                    .size(13.0)
+                                                    .color(pal.text_soft),
+                                            )
+                                            .truncate(),
+                                        );
+                                    },
+                                );
+                            },
+                        );
+
+                        ui.add_space(10.0);
+
+                        // ── 中下区：左侧 复制/粘贴矩阵 + 右侧 删除/编辑/分享/启动（显式零垂直间距，确保底边严格对齐）──
+                        ui.horizontal_top(|ui| {
+                            let left_col_w = 186.0_f32;
+                            let right_col_w = 88.0_f32;
+                            let copy_cx = 112.0_f32;
+                            let paste_cx = 148.0_f32;
+                            let zh = matches!(lang, Language::Zh);
+
+                            // 左侧 Copy / Paste 表（总高 = 18 + 4 + 7*21 = 169px）
+                            ui.vertical(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                ui.set_min_width(left_col_w);
+                                ui.set_max_width(left_col_w);
+
+                                let (hdr_r, _) = ui.allocate_exact_size(
+                                    Vec2::new(left_col_w, 18.0),
+                                    Sense::hover(),
+                                );
                                 ui.painter().text(
-                                    Pos2::new(r.right() - 8.0, r.center().y),
+                                    Pos2::new(hdr_r.left() + copy_cx, hdr_r.center().y),
                                     Align2::CENTER_CENTER,
-                                    suffix,
-                                    FontId::proportional(13.0),
-                                    col,
+                                    i18n::t(i18n::Key::V3PresetCopyCol, lang),
+                                    FontId::proportional(10.5),
+                                    pal.text_dim,
                                 );
-                            }
-                            if resp.hovered() {
-                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                            }
-                            let _ = Id::new(id_s);
-                            resp.clicked()
-                        };
+                                ui.painter().text(
+                                    Pos2::new(hdr_r.left() + paste_cx, hdr_r.center().y),
+                                    Align2::CENTER_CENTER,
+                                    i18n::t(i18n::Key::V3PresetPasteCol, lang),
+                                    FontId::proportional(10.5),
+                                    pal.text_dim,
+                                );
+                                ui.add_space(4.0);
 
-                        if act_row(ui, i18n::t(i18n::Key::BtnDeletePreset, lang), "×", ("pdel", idx), true) {
-                            *action_delete = Some(idx);
-                        }
-                        if act_row(
-                            ui,
-                            if zh { "编辑" } else { "Edit" },
-                            ">",
-                            ("pedit", idx),
-                            false,
-                        ) {
-                            *action_load = Some(idx);
-                        }
-                        if act_row(
-                            ui,
-                            if zh { "分享" } else { "Share" },
-                            ">",
-                            ("pshare", idx),
-                            false,
-                        ) {
-                            *action_share = Some(preset_name.clone());
-                        }
-                        if act_row(ui, i18n::t(i18n::Key::V3StartShort, lang), ">", ("pstart", idx), true) {
-                            *action_start_server = Some(idx);
-                        }
-                    },
-                );
-            });
+                                let display_rows: [(&str, PresetCopyScope, bool); 7] = [
+                                    (
+                                        if zh { "服务配置" } else { "Service" },
+                                        PresetCopyScope::ServiceAll,
+                                        false,
+                                    ),
+                                    (
+                                        if zh { "服务器" } else { "Server" },
+                                        PresetCopyScope::Server,
+                                        true,
+                                    ),
+                                    (
+                                        if zh { "远程调用" } else { "Remote RPC" },
+                                        PresetCopyScope::Rpc,
+                                        true,
+                                    ),
+                                    (
+                                        if zh { "模型配置" } else { "ModelCfg" },
+                                        PresetCopyScope::ModelAll,
+                                        false,
+                                    ),
+                                    (
+                                        if zh { "模型" } else { "Model" },
+                                        PresetCopyScope::Model,
+                                        true,
+                                    ),
+                                    (
+                                        if zh { "参数" } else { "Params" },
+                                        PresetCopyScope::Params,
+                                        true,
+                                    ),
+                                    (
+                                        if zh { "MCP管理" } else { "MCP" },
+                                        PresetCopyScope::Mcp,
+                                        true,
+                                    ),
+                                ];
+
+                                for (r_idx, &(label, scope, indent)) in
+                                    display_rows.iter().enumerate()
+                                {
+                                    let (row_r, _) = ui.allocate_exact_size(
+                                        Vec2::new(left_col_w, 21.0),
+                                        Sense::hover(),
+                                    );
+                                    let text_x = row_r.left() + if indent { 10.0 } else { 0.0 };
+                                    ui.painter().text(
+                                        Pos2::new(text_x, row_r.center().y),
+                                        Align2::LEFT_CENTER,
+                                        label,
+                                        FontId::proportional(11.5),
+                                        if indent {
+                                            pal.text_muted
+                                        } else {
+                                            pal.text_soft
+                                        },
+                                    );
+
+                                    let can_paste = shell
+                                        .preset_clipboard
+                                        .as_ref()
+                                        .is_some_and(|(s, _)| *s == scope);
+                                    let cp_rect = Rect::from_center_size(
+                                        Pos2::new(row_r.left() + copy_cx, row_r.center().y),
+                                        Vec2::splat(16.0),
+                                    );
+                                    let cp_resp = ui.interact(
+                                        cp_rect,
+                                        Id::new(("preset_cp", idx, r_idx)),
+                                        Sense::click(),
+                                    );
+                                    let cp_col = if cp_resp.hovered() {
+                                        pal.accent
+                                    } else {
+                                        pal.text_muted
+                                    };
+                                    ui.painter().rect_stroke(
+                                        Rect::from_center_size(
+                                            cp_rect.center(),
+                                            Vec2::new(9.0, 11.0),
+                                        ),
+                                        CornerRadius::same(2),
+                                        Stroke::new(1.1, cp_col),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                    if cp_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if cp_resp.clicked() {
+                                        *action_copy = Some((idx, scope));
+                                    }
+
+                                    let pa_rect = Rect::from_center_size(
+                                        Pos2::new(row_r.left() + paste_cx, row_r.center().y),
+                                        Vec2::splat(16.0),
+                                    );
+                                    let pa_resp = ui.interact(
+                                        pa_rect,
+                                        Id::new(("preset_pa", idx, r_idx)),
+                                        Sense::click(),
+                                    );
+                                    let pa_col = if !can_paste {
+                                        pal.text_dim
+                                    } else if pa_resp.hovered() {
+                                        pal.accent
+                                    } else {
+                                        pal.text_soft
+                                    };
+                                    ui.painter().circle_stroke(
+                                        pa_rect.center(),
+                                        6.0,
+                                        Stroke::new(1.1, pa_col),
+                                    );
+                                    ui.painter().text(
+                                        pa_rect.center() + Vec2::new(0.0, -0.5),
+                                        Align2::CENTER_CENTER,
+                                        "+",
+                                        FontId::proportional(10.5),
+                                        pa_col,
+                                    );
+                                    if pa_resp.hovered() && can_paste {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if pa_resp.clicked() && can_paste {
+                                        *action_paste = Some((idx, scope));
+                                    }
+                                    let _ = id_tag(idx, r_idx);
+                                }
+                            });
+
+                            // 右侧动作链接列（65 + 4*26 = 169px，与左侧最后一行 MCP管理 底边精准平齐）
+                            let mid_gap = (inner_w - left_col_w - right_col_w).max(8.0);
+                            ui.add_space(mid_gap);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(right_col_w, 169.0),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    ui.add_space(65.0);
+                                    let act_row = |ui: &mut Ui,
+                                                   label: &str,
+                                                   suffix: &str,
+                                                   id_s: (&str, usize),
+                                                   highlight: bool|
+                                     -> bool {
+                                        let (r, resp) = ui.allocate_exact_size(
+                                            Vec2::new(right_col_w, 26.0),
+                                            Sense::click(),
+                                        );
+                                        let col = if highlight && resp.hovered() {
+                                            pal.accent
+                                        } else if resp.hovered() {
+                                            pal.text_primary
+                                        } else {
+                                            pal.text_soft
+                                        };
+                                        ui.painter().text(
+                                            Pos2::new(r.left() + 6.0, r.center().y),
+                                            Align2::LEFT_CENTER,
+                                            label,
+                                            FontId::proportional(13.0),
+                                            col,
+                                        );
+                                        if suffix == ">" {
+                                            paint_chevron(
+                                                ui.painter(),
+                                                Pos2::new(r.right() - 8.0, r.center().y),
+                                                8.0,
+                                                ChevronDir::Right,
+                                                Stroke::new(1.3, col),
+                                            );
+                                        } else {
+                                            ui.painter().text(
+                                                Pos2::new(r.right() - 8.0, r.center().y),
+                                                Align2::CENTER_CENTER,
+                                                suffix,
+                                                FontId::proportional(13.0),
+                                                col,
+                                            );
+                                        }
+                                        if resp.hovered() {
+                                            ui.ctx()
+                                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                                        }
+                                        let _ = Id::new(id_s);
+                                        resp.clicked()
+                                    };
+
+                                    if act_row(
+                                        ui,
+                                        i18n::t(i18n::Key::BtnDeletePreset, lang),
+                                        "×",
+                                        ("pdel", idx),
+                                        true,
+                                    ) {
+                                        *action_delete = Some(idx);
+                                    }
+                                    if act_row(
+                                        ui,
+                                        if zh { "编辑" } else { "Edit" },
+                                        ">",
+                                        ("pedit", idx),
+                                        false,
+                                    ) {
+                                        *action_load = Some(idx);
+                                    }
+                                    if act_row(
+                                        ui,
+                                        if zh { "分享" } else { "Share" },
+                                        ">",
+                                        ("pshare", idx),
+                                        false,
+                                    ) {
+                                        *action_share = Some(preset_name.clone());
+                                    }
+                                    if act_row(
+                                        ui,
+                                        i18n::t(i18n::Key::V3StartShort, lang),
+                                        ">",
+                                        ("pstart", idx),
+                                        true,
+                                    ) {
+                                        *action_start_server = Some(idx);
+                                    }
+                                },
+                            );
+                        });
                     });
                 });
         },
@@ -927,7 +1046,9 @@ fn draw_color_picker_popover(
     let pop_h = 152.0;
     let pos = Pos2::new(
         (anchor.x - pop_w).clamp(screen.left() + 260.0, screen.right() - pop_w - 20.0),
-        anchor.y.clamp(screen.top() + 80.0, screen.bottom() - pop_h - 16.0),
+        anchor
+            .y
+            .clamp(screen.top() + 80.0, screen.bottom() - pop_h - 16.0),
     );
 
     let area_out = egui::Area::new(Id::new("preset_color_popover"))
@@ -1123,15 +1244,8 @@ fn draw_linux_service_modal(
                 } else {
                     i18n::t(i18n::Key::BtnCopyServiceFile, lang)
                 };
-                if widgets::figma_auto_pill(
-                    ui,
-                    Id::new("lsvc_copy"),
-                    cp_lbl,
-                    false,
-                    true,
-                    pal,
-                )
-                .clicked()
+                if widgets::figma_auto_pill(ui, Id::new("lsvc_copy"), cp_lbl, false, true, pal)
+                    .clicked()
                 {
                     act = Act::Copy;
                 }

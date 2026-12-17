@@ -83,10 +83,7 @@ impl TelemetryHandle {
     }
 
     pub fn snapshot(&self) -> TelemetrySnapshot {
-        self.snapshot
-            .try_lock()
-            .map(|g| *g)
-            .unwrap_or_default()
+        self.snapshot.try_lock().map(|g| *g).unwrap_or_default()
     }
 }
 
@@ -114,8 +111,14 @@ pub(crate) fn parse_nvidia_smi_csv(stdout: &str) -> Option<(f32, f32, u64, u64)>
         }
         let mut parts = trimmed.split(',').map(|s| s.trim());
         let gpu_u = parts.next().and_then(|v| v.parse::<f32>().ok());
-        let mem_used = parts.next().and_then(|v| v.parse::<f64>().ok()).map(|v| v.max(0.0) as u64);
-        let mem_total = parts.next().and_then(|v| v.parse::<f64>().ok()).map(|v| v.max(0.0) as u64);
+        let mem_used = parts
+            .next()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| v.max(0.0) as u64);
+        let mem_total = parts
+            .next()
+            .and_then(|v| v.parse::<f64>().ok())
+            .map(|v| v.max(0.0) as u64);
         if let (Some(g), Some(u), Some(t)) = (gpu_u, mem_used, mem_total) {
             max_gpu = Some(max_gpu.map_or(g, |prev| prev.max(g)));
             sum_used = sum_used.saturating_add(u);
@@ -152,8 +155,7 @@ pub(crate) fn merge_gpu_stats(
     if sum_total == 0 {
         (gpu_pct, None, None, None)
     } else {
-        let vram_pct =
-            ((sum_used as f64 / sum_total as f64) * 100.0).clamp(0.0, 100.0) as f32;
+        let vram_pct = ((sum_used as f64 / sum_total as f64) * 100.0).clamp(0.0, 100.0) as f32;
         (gpu_pct, Some(vram_pct), Some(sum_used), Some(sum_total))
     }
 }
@@ -235,8 +237,8 @@ impl PlatformCollector {
                 let d_total = kernel.saturating_sub(p_kernel) + user.saturating_sub(p_user);
                 if d_total > 0 {
                     let busy = d_total.saturating_sub(d_idle);
-                    snap.cpu_percent = ((busy as f64 / d_total as f64) * 100.0)
-                        .clamp(0.0, 100.0) as f32;
+                    snap.cpu_percent =
+                        ((busy as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32;
                 }
             }
             self.prev_cpu = Some((idle, kernel, user));
@@ -475,9 +477,9 @@ impl PlatformCollector {
                     let d_total = total.saturating_sub(p_total);
                     let d_idle = idle.saturating_sub(p_idle);
                     if d_total > 0 {
-                        snap.cpu_percent = ((d_total.saturating_sub(d_idle) as f64 / d_total as f64)
-                            * 100.0)
-                            .clamp(0.0, 100.0) as f32;
+                        snap.cpu_percent =
+                            ((d_total.saturating_sub(d_idle) as f64 / d_total as f64) * 100.0)
+                                .clamp(0.0, 100.0) as f32;
                     }
                 }
                 self.prev_cpu = Some((idle, total));

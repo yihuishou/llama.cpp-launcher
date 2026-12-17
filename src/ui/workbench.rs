@@ -7,15 +7,15 @@ use crate::engine::rpc::{RpcManager, RpcState};
 use crate::engine::server::{ServerManager, ServerState};
 use crate::i18n::{self, Key, Language};
 use crate::icons::{
-    paint_chevron, paint_logs_icon, paint_mascot_badge, paint_model_icon_tex,
-    paint_play_triangle, paint_search_icon, paint_service_icon, paint_settings_icon_tex,
-    paint_warning_triangle, paint_wrench_icon, ChevronDir, IconCache,
+    paint_chevron, paint_logs_icon, paint_mascot_badge, paint_model_icon_tex, paint_play_triangle,
+    paint_search_icon, paint_service_icon, paint_settings_icon_tex, paint_warning_triangle,
+    paint_wrench_icon, ChevronDir, IconCache,
 };
 use crate::motion::{anim_spring, lerp, lerp_color, scale_rect_about_center};
 use crate::telemetry::TelemetrySnapshot;
 use crate::theme::{
-    paint_vertical_gradient, Palette, ANCHOR_CENTER_X, CARD_W, CARD_X, DESIGN_H, DESIGN_W,
-    RAIL_W, RAIL_X, SCROLLBAR_X, SIDEBAR_W,
+    paint_vertical_gradient, Palette, ANCHOR_CENTER_X, CARD_W, CARD_X, DESIGN_H, DESIGN_W, RAIL_W,
+    RAIL_X, SCROLLBAR_X, SIDEBAR_W,
 };
 use crate::ui::preset_share::{PresetConfigUi, PresetShareUi};
 use crate::ui::presets_panel::PresetPanelRequest;
@@ -204,8 +204,9 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
         rel_section_offsets.push(0.0);
     }
 
-    let programmatic_scroll_active =
-        ctx.data(|d| d.get_temp::<f32>(scroll_id.with("target_y"))).is_some();
+    let programmatic_scroll_active = ctx
+        .data(|d| d.get_temp::<f32>(scroll_id.with("target_y")))
+        .is_some();
     if !programmatic_scroll_active && rel_section_offsets.len() > 1 {
         let best_idx = resolve_active_anchor(&rel_section_offsets, new_scroll, max_scroll);
         set_active_anchor_for_page(wc.shell, best_idx);
@@ -384,9 +385,14 @@ fn draw_active_page_content(
             pal,
             card_w,
         ),
-        NavPage::LaunchCommand => {
-            launch_commands_panel::render(ui, wc.server_manager, wc.rpc_manager, wc.lang, pal, card_w)
-        }
+        NavPage::LaunchCommand => launch_commands_panel::render(
+            ui,
+            wc.server_manager,
+            wc.rpc_manager,
+            wc.lang,
+            pal,
+            card_w,
+        ),
         NavPage::Build => {
             let out = build_panel::render(
                 ui,
@@ -467,10 +473,16 @@ fn draw_left_sidebar(
     );
 
     // 1. Mascot Badge `(48, 46, 64x64)`
-    let badge_rect = Rect::from_min_size(Pos2::new(full.left() + 48.0, p_y(46.0)), Vec2::splat(64.0));
+    let badge_rect =
+        Rect::from_min_size(Pos2::new(full.left() + 48.0, p_y(46.0)), Vec2::splat(64.0));
     let badge_resp = ui.interact(badge_rect, Id::new("sb_mascot_home"), Sense::click());
     let badge_scale = 1.0
-        + 0.03 * anim_spring(&ctx, Id::new("sb_bh"), if badge_resp.hovered() { 1.0 } else { 0.0 });
+        + 0.03
+            * anim_spring(
+                &ctx,
+                Id::new("sb_bh"),
+                if badge_resp.hovered() { 1.0 } else { 0.0 },
+            );
     paint_mascot_badge(
         &ctx,
         wc.icons,
@@ -484,7 +496,11 @@ fn draw_left_sidebar(
     if badge_resp.clicked() {
         wc.shell.transition_to_launch(now);
     }
-    badge_resp.on_hover_text(if zh { "返回启动界面" } else { "Return to Launch Screen" });
+    badge_resp.on_hover_text(if zh {
+        "返回启动界面"
+    } else {
+        "Return to Launch Screen"
+    });
 
     // 2. Brand lockup
     ui.painter().text(
@@ -510,15 +526,21 @@ fn draw_left_sidebar(
     );
 
     // 3. Primary `"▶ 预设管理"`
-    let presets_rect =
-        Rect::from_min_size(Pos2::new(full.left() + 24.0, p_y(222.0)), Vec2::new(200.0, 42.0));
+    let presets_rect = Rect::from_min_size(
+        Pos2::new(full.left() + 24.0, p_y(222.0)),
+        Vec2::new(200.0, 42.0),
+    );
     let presets_resp = ui.interact(presets_rect, Id::new("sb_presets_hdr"), Sense::click());
     let is_presets = wc.shell.active_page == NavPage::Presets;
     paint_play_triangle(
         ui.painter(),
         Pos2::new(full.left() + 36.0, presets_rect.center().y + 1.0),
         16.0,
-        if is_presets { pal.accent } else { pal.text_primary },
+        if is_presets {
+            pal.accent
+        } else {
+            pal.text_primary
+        },
     );
     ui.painter().text(
         Pos2::new(full.left() + 56.0, presets_rect.center().y),
@@ -539,8 +561,10 @@ fn draw_left_sidebar(
     }
 
     // 4. Preset pill + Save button
-    let drop_rect =
-        Rect::from_min_size(Pos2::new(full.left() + 33.0, p_y(279.0)), Vec2::new(137.0, 31.0));
+    let drop_rect = Rect::from_min_size(
+        Pos2::new(full.left() + 33.0, p_y(279.0)),
+        Vec2::new(137.0, 31.0),
+    );
     ctx.data_mut(|d| d.insert_temp(Id::new("sb_drop_rect"), drop_rect));
     let drop_resp = ui.interact(drop_rect, Id::new("sb_preset_drop"), Sense::click());
     ui.painter()
@@ -605,8 +629,10 @@ fn draw_left_sidebar(
     }
 
     // Save button (`x=178, w=35, h=31`)
-    let save_rect =
-        Rect::from_min_size(Pos2::new(full.left() + 178.0, p_y(279.0)), Vec2::new(35.0, 31.0));
+    let save_rect = Rect::from_min_size(
+        Pos2::new(full.left() + 178.0, p_y(279.0)),
+        Vec2::new(35.0, 31.0),
+    );
     let flash_until = ctx
         .data(|d| d.get_temp::<f64>(Id::new("sb_save_flash_until")))
         .unwrap_or(-10.0);
@@ -666,7 +692,11 @@ fn draw_left_sidebar(
         let _ = wc.settings_manager.save(wc.settings);
         ctx.data_mut(|d| d.insert_temp(Id::new("sb_save_flash_until"), now + 1.0));
         wc.shell.push_toast(
-            if zh { "已保存当前配置与预设" } else { "Saved config & preset" },
+            if zh {
+                "已保存当前配置与预设"
+            } else {
+                "Saved config & preset"
+            },
             now,
         );
     }
@@ -689,19 +719,31 @@ fn draw_left_sidebar(
         wc.shell.accordion[0],
         Id::new("grp_service"),
         pal,
-        |p, r| paint_service_icon(p, Rect::from_min_size(r.min, Vec2::new(22.0, 15.0)), pal.text_soft),
+        |p, r| {
+            paint_service_icon(
+                p,
+                Rect::from_min_size(r.min, Vec2::new(22.0, 15.0)),
+                pal.text_soft,
+            )
+        },
         || wc.shell.accordion[0] = !wc.shell.accordion[0],
     );
     cur_y += 30.0;
     let svc_sub_h = 54.0 * exp_svc;
     if exp_svc > 0.02 {
-        let clip_rect =
-            Rect::from_min_size(Pos2::new(full.left(), cur_y - 4.0), Vec2::new(SIDEBAR_W, svc_sub_h + 4.0));
+        let clip_rect = Rect::from_min_size(
+            Pos2::new(full.left(), cur_y - 4.0),
+            Vec2::new(SIDEBAR_W, svc_sub_h + 4.0),
+        );
         let mut sub_ui = ui.new_child(egui::UiBuilder::new().max_rect(clip_rect));
         sub_ui.set_clip_rect(clip_rect);
         let alpha = (exp_svc * 255.0).round() as u8;
         let items = [
-            (NavPage::Server, i18n::t(Key::NavServer, wc.lang), "nav_server"),
+            (
+                NavPage::Server,
+                i18n::t(Key::NavServer, wc.lang),
+                "nav_server",
+            ),
             (NavPage::RemoteRpc, i18n::t(Key::NavRpc, wc.lang), "nav_rpc"),
         ];
         for (k, (page, label, nid)) in items.iter().enumerate() {
@@ -752,14 +794,20 @@ fn draw_left_sidebar(
     cur_y += 30.0;
     let mod_sub_h = 80.0 * exp_mod;
     if exp_mod > 0.02 {
-        let clip_rect =
-            Rect::from_min_size(Pos2::new(full.left(), cur_y - 4.0), Vec2::new(SIDEBAR_W, mod_sub_h + 4.0));
+        let clip_rect = Rect::from_min_size(
+            Pos2::new(full.left(), cur_y - 4.0),
+            Vec2::new(SIDEBAR_W, mod_sub_h + 4.0),
+        );
         let mut sub_ui = ui.new_child(egui::UiBuilder::new().max_rect(clip_rect));
         sub_ui.set_clip_rect(clip_rect);
         let alpha = (exp_mod * 255.0).round() as u8;
         let items = [
             (NavPage::Model, i18n::t(Key::TabModel, wc.lang), "nav_model"),
-            (NavPage::Params, i18n::t(Key::TabParams, wc.lang), "nav_params"),
+            (
+                NavPage::Params,
+                i18n::t(Key::TabParams, wc.lang),
+                "nav_params",
+            ),
             (NavPage::Mcp, i18n::t(Key::TabMcp, wc.lang), "nav_mcp"),
         ];
         for (k, (page, label, nid)) in items.iter().enumerate() {
@@ -808,15 +856,29 @@ fn draw_left_sidebar(
     cur_y += 30.0;
     let logs_sub_h = 80.0 * exp_logs;
     if exp_logs > 0.02 {
-        let clip_rect =
-            Rect::from_min_size(Pos2::new(full.left(), cur_y - 4.0), Vec2::new(SIDEBAR_W, logs_sub_h + 4.0));
+        let clip_rect = Rect::from_min_size(
+            Pos2::new(full.left(), cur_y - 4.0),
+            Vec2::new(SIDEBAR_W, logs_sub_h + 4.0),
+        );
         let mut sub_ui = ui.new_child(egui::UiBuilder::new().max_rect(clip_rect));
         sub_ui.set_clip_rect(clip_rect);
         let alpha = (exp_logs * 255.0).round() as u8;
         let items = [
-            (NavPage::ServerLogs, i18n::t(Key::TabLog, wc.lang), "nav_srv_logs"),
-            (NavPage::RpcLogs, i18n::t(Key::TabRpcLog, wc.lang), "nav_rpc_logs"),
-            (NavPage::LaunchCommand, i18n::t(Key::TabCommands, wc.lang), "nav_cli"),
+            (
+                NavPage::ServerLogs,
+                i18n::t(Key::TabLog, wc.lang),
+                "nav_srv_logs",
+            ),
+            (
+                NavPage::RpcLogs,
+                i18n::t(Key::TabRpcLog, wc.lang),
+                "nav_rpc_logs",
+            ),
+            (
+                NavPage::LaunchCommand,
+                i18n::t(Key::TabCommands, wc.lang),
+                "nav_cli",
+            ),
         ];
         for (k, (page, label, nid)) in items.iter().enumerate() {
             let iy = cur_y + (k as f32) * 26.0;
@@ -845,8 +907,10 @@ fn draw_left_sidebar(
         if wc.shell.accordion[3] { 1.0 } else { 0.0 },
     )
     .clamp(0.0, 1.0);
-    let build_hdr_rect =
-        Rect::from_min_size(Pos2::new(full.left() + 24.0, cur_y - 4.0), Vec2::new(196.0, 28.0));
+    let build_hdr_rect = Rect::from_min_size(
+        Pos2::new(full.left() + 24.0, cur_y - 4.0),
+        Vec2::new(196.0, 28.0),
+    );
     let build_hdr_resp = ui.interact(build_hdr_rect, Id::new("grp_build_hdr"), Sense::click());
     paint_wrench_icon(
         &ctx,
@@ -889,14 +953,24 @@ fn draw_left_sidebar(
     cur_y += 30.0;
     let build_sub_h = 54.0 * exp_build;
     if exp_build > 0.02 {
-        let clip_rect =
-            Rect::from_min_size(Pos2::new(full.left(), cur_y - 4.0), Vec2::new(SIDEBAR_W, build_sub_h + 4.0));
+        let clip_rect = Rect::from_min_size(
+            Pos2::new(full.left(), cur_y - 4.0),
+            Vec2::new(SIDEBAR_W, build_sub_h + 4.0),
+        );
         let mut sub_ui = ui.new_child(egui::UiBuilder::new().max_rect(clip_rect));
         sub_ui.set_clip_rect(clip_rect);
         let alpha = (exp_build * 255.0).round() as u8;
         let items = [
-            (NavPage::Build, i18n::t(Key::NavBuild, wc.lang), "nav_build_main"),
-            (NavPage::BuildLogs, i18n::t(Key::NavBuildLog, wc.lang), "nav_build_logs"),
+            (
+                NavPage::Build,
+                i18n::t(Key::NavBuild, wc.lang),
+                "nav_build_main",
+            ),
+            (
+                NavPage::BuildLogs,
+                i18n::t(Key::NavBuildLog, wc.lang),
+                "nav_build_logs",
+            ),
         ];
         for (k, (page, label, nid)) in items.iter().enumerate() {
             let iy = cur_y + (k as f32) * 26.0;
@@ -932,14 +1006,22 @@ fn draw_left_sidebar(
             Pos2::new(full.left() + 31.0, set_rect.center().y - 9.5),
             Vec2::splat(19.0),
         ),
-        if set_active { pal.accent } else { pal.text_soft },
+        if set_active {
+            pal.accent
+        } else {
+            pal.text_soft
+        },
     );
     ui.painter().text(
         Pos2::new(full.left() + 61.0, set_rect.center().y),
         Align2::LEFT_CENTER,
         NavPage::Settings.module_title(wc.lang),
         FontId::proportional(19.5),
-        if set_active { pal.accent } else { pal.text_soft },
+        if set_active {
+            pal.accent
+        } else {
+            pal.text_soft
+        },
     );
     if set_resp.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1221,8 +1303,11 @@ fn draw_top_header_overlay(
         Pos2::new(title_pos.x + mod_galley.size().x + 22.0, hdr_cy + 1.0),
         Vec2::splat(17.5),
     );
-    let search_resp =
-        ui.interact(search_rect.expand(5.0), Id::new("hdr_search_btn"), Sense::click());
+    let search_resp = ui.interact(
+        search_rect.expand(5.0),
+        Id::new("hdr_search_btn"),
+        Sense::click(),
+    );
     paint_search_icon(
         ui.painter(),
         search_rect,
@@ -1250,8 +1335,10 @@ fn draw_top_header_overlay(
     .clamp(0.0, (anchors.len().saturating_sub(1)) as f32);
 
     let center_x = layout.anchor_center_x;
-    let ul_rect =
-        Rect::from_min_size(Pos2::new(center_x - 11.0, hdr_cy + 19.0), Vec2::new(22.0, 3.0));
+    let ul_rect = Rect::from_min_size(
+        Pos2::new(center_x - 11.0, hdr_cy + 19.0),
+        Vec2::new(22.0, 3.0),
+    );
     ui.painter()
         .rect_filled(ul_rect, CornerRadius::same(2), pal.accent);
 
@@ -1260,9 +1347,9 @@ fn draw_top_header_overlay(
     for (i, &lbl) in anchors.iter().enumerate() {
         let closeness = (1.0 - (spring_idx - i as f32).abs()).clamp(0.0, 1.0);
         let fsize = lerp(12.0, 24.0, closeness);
-        let g = ui
-            .painter()
-            .layout_no_wrap(lbl.into(), FontId::proportional(fsize), pal.text_primary);
+        let g =
+            ui.painter()
+                .layout_no_wrap(lbl.into(), FontId::proportional(fsize), pal.text_primary);
         item_widths.push(g.size().x);
         item_sizes.push(fsize);
     }
@@ -1288,9 +1375,12 @@ fn draw_top_header_overlay(
         let fsize = item_sizes[i];
         let col = lerp_color(pal.text_muted, pal.text_primary, closeness);
 
-        let hit =
-            Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(item_widths[i] + 18.0, 32.0));
-        let resp = ui.interact(hit, Id::new(("hdr_anchor", wc.shell.active_page, i)), Sense::click());
+        let hit = Rect::from_center_size(Pos2::new(cx, cy), Vec2::new(item_widths[i] + 18.0, 32.0));
+        let resp = ui.interact(
+            hit,
+            Id::new(("hdr_anchor", wc.shell.active_page, i)),
+            Sense::click(),
+        );
         if resp.hovered() {
             ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -1379,7 +1469,11 @@ fn draw_header_search_popup(
                                 let (r, resp) =
                                     ui.allocate_exact_size(Vec2::new(470.0, 30.0), Sense::click());
                                 if resp.hovered() {
-                                    ui.painter().rect_filled(r, CornerRadius::same(7), pal.pill_dark);
+                                    ui.painter().rect_filled(
+                                        r,
+                                        CornerRadius::same(7),
+                                        pal.pill_dark,
+                                    );
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                                 }
                                 let title_col = if resp.hovered() {
@@ -1421,7 +1515,10 @@ fn draw_header_search_popup(
                                     title_col,
                                 );
                                 row_painter.galley(
-                                    Pos2::new(r.right() - 8.0 - sub_w, r.center().y - sub_galley.size().y * 0.5),
+                                    Pos2::new(
+                                        r.right() - 8.0 - sub_w,
+                                        r.center().y - sub_galley.size().y * 0.5,
+                                    ),
                                     sub_galley,
                                     sub_col,
                                 );
@@ -1472,8 +1569,14 @@ fn draw_right_rail(
 
     let cpu = Some(wc.telemetry.cpu_percent.round().clamp(0.0, 100.0) as u32);
     let ram = Some(wc.telemetry.ram_percent.round().clamp(0.0, 100.0) as u32);
-    let gpu = wc.telemetry.gpu_percent.map(|v| v.round().clamp(0.0, 100.0) as u32);
-    let vram = wc.telemetry.vram_percent.map(|v| v.round().clamp(0.0, 100.0) as u32);
+    let gpu = wc
+        .telemetry
+        .gpu_percent
+        .map(|v| v.round().clamp(0.0, 100.0) as u32);
+    let vram = wc
+        .telemetry
+        .vram_percent
+        .map(|v| v.round().clamp(0.0, 100.0) as u32);
 
     let metrics = [("CPU", cpu), ("RAM", ram), ("GPU", gpu), ("VRAM", vram)];
     for (idx, &(lbl, val)) in metrics.iter().enumerate() {
@@ -1487,8 +1590,12 @@ fn draw_right_rail(
     let running_stacked = i18n::t(Key::V3RunningTwoLines, wc.lang);
     let idle_lbl = i18n::t(Key::V3StartShort, wc.lang);
 
-    let rpc_rect = Rect::from_min_size(Pos2::new(x, full.bottom() - 221.0), Vec2::new(RAIL_W, 89.0));
-    let rpc_active = matches!(wc.rpc_manager.state(), RpcState::Running | RpcState::Starting);
+    let rpc_rect =
+        Rect::from_min_size(Pos2::new(x, full.bottom() - 221.0), Vec2::new(RAIL_W, 89.0));
+    let rpc_active = matches!(
+        wc.rpc_manager.state(),
+        RpcState::Running | RpcState::Starting
+    );
     if figma_rail_action_tile(
         ui,
         Id::new("rail_rpc_btn"),
@@ -1506,7 +1613,8 @@ fn draw_right_rail(
         }
     }
 
-    let srv_rect = Rect::from_min_size(Pos2::new(x, full.bottom() - 110.0), Vec2::new(RAIL_W, 89.0));
+    let srv_rect =
+        Rect::from_min_size(Pos2::new(x, full.bottom() - 110.0), Vec2::new(RAIL_W, 89.0));
     let srv_active = matches!(
         wc.server_manager.state(),
         ServerState::Starting | ServerState::Running
@@ -1523,10 +1631,8 @@ fn draw_right_rail(
     ) {
         if !srv_active {
             if wc.settings.model_path.as_os_str().is_empty() {
-                wc.shell.push_toast(
-                    i18n::t(Key::V3NoModelSelected, wc.lang),
-                    now,
-                );
+                wc.shell
+                    .push_toast(i18n::t(Key::V3NoModelSelected, wc.lang), now);
             } else {
                 let eff = wc.shell.effective_settings_for_launch(wc.settings);
                 wc.server_manager.start(&eff);
@@ -1569,13 +1675,10 @@ fn draw_sidebar_preset_popup(
     let mut common_indices: Vec<usize> = Vec::new();
     let mut temp_indices: Vec<usize> = Vec::new();
     for (i, p) in wc.settings.presets.iter().enumerate() {
-        let disp = truncate_chars(
-            &format!("{} · {}", p.name, preset_model_short_label(p)),
-            26,
-        );
-        let galley = ui
-            .painter()
-            .layout_no_wrap(disp.clone(), FontId::proportional(12.0), pal.text_primary);
+        let disp = truncate_chars(&format!("{} · {}", p.name, preset_model_short_label(p)), 26);
+        let galley =
+            ui.painter()
+                .layout_no_wrap(disp.clone(), FontId::proportional(12.0), pal.text_primary);
         max_text_w = max_text_w.max(galley.size().x);
         display_labels.push(disp);
         if p.imported {
@@ -1623,10 +1726,8 @@ fn draw_sidebar_preset_popup(
                                     ui.add_space(2.0);
                                 }
                                 drawn_any = true;
-                                let (hr, _) = ui.allocate_exact_size(
-                                    Vec2::new(menu_w, 20.0),
-                                    Sense::hover(),
-                                );
+                                let (hr, _) =
+                                    ui.allocate_exact_size(Vec2::new(menu_w, 20.0), Sense::hover());
                                 ui.painter().text(
                                     Pos2::new(hr.left() + 8.0, hr.center().y),
                                     Align2::LEFT_CENTER,
@@ -1642,11 +1743,17 @@ fn draw_sidebar_preset_popup(
                                         Sense::click(),
                                     );
                                     if sel {
-                                        ui.painter()
-                                            .rect_filled(r, CornerRadius::same(7), pal.pill_dark);
+                                        ui.painter().rect_filled(
+                                            r,
+                                            CornerRadius::same(7),
+                                            pal.pill_dark,
+                                        );
                                     } else if resp.hovered() {
-                                        ui.painter()
-                                            .rect_filled(r, CornerRadius::same(7), pal.bg_hover);
+                                        ui.painter().rect_filled(
+                                            r,
+                                            CornerRadius::same(7),
+                                            pal.bg_hover,
+                                        );
                                     }
                                     let dot_col = preset_display_color(&wc.settings.presets[i], i);
                                     ui.painter().circle_filled(
@@ -1654,7 +1761,11 @@ fn draw_sidebar_preset_popup(
                                         3.5,
                                         dot_col,
                                     );
-                                    let tc = if sel { pal.pill_text() } else { pal.text_primary };
+                                    let tc = if sel {
+                                        pal.pill_text()
+                                    } else {
+                                        pal.text_primary
+                                    };
                                     ui.painter().text(
                                         Pos2::new(r.left() + 20.0, r.center().y),
                                         Align2::LEFT_CENTER,
@@ -1694,12 +1805,7 @@ fn draw_sidebar_preset_popup(
 // ===========================================================================
 // Global Modals (Download 5s Warning / RPC Conflict / About) & Toast
 // ===========================================================================
-fn draw_workbench_modals(
-    ui: &mut Ui,
-    wc: &mut WorkbenchContext<'_>,
-    pal: &Palette,
-    now: f64,
-) {
+fn draw_workbench_modals(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette, now: f64) {
     let ctx = ui.ctx().clone();
     let zh = matches!(*wc.lang, Language::Zh);
 
@@ -1974,7 +2080,9 @@ fn fit_text_to_width(painter: &egui::Painter, text: &str, font: &FontId, max_w: 
 fn try_start_rpc(wc: &mut WorkbenchContext<'_>, now: f64, toast_on_ok: bool) {
     let zh = matches!(*wc.lang, Language::Zh);
     if wc.settings.rpc_server_path.as_os_str().is_empty()
-        || !wc.rpc_manager.check_rpc_server(&wc.settings.rpc_server_path)
+        || !wc
+            .rpc_manager
+            .check_rpc_server(&wc.settings.rpc_server_path)
     {
         let mut found = None;
         if let Some(dir) = wc
@@ -2024,11 +2132,16 @@ fn try_start_rpc(wc: &mut WorkbenchContext<'_>, now: f64, toast_on_ok: bool) {
             } else {
                 ""
             };
-            wc.shell.push_toast(format!("{}{}", err.text(wc.lang), suffix), now);
+            wc.shell
+                .push_toast(format!("{}{}", err.text(wc.lang), suffix), now);
         }
         _ if toast_on_ok => {
             wc.shell.push_toast(
-                if zh { "已启动 RPC 服务" } else { "RPC service started" },
+                if zh {
+                    "已启动 RPC 服务"
+                } else {
+                    "RPC service started"
+                },
                 now,
             );
         }
@@ -2036,16 +2149,13 @@ fn try_start_rpc(wc: &mut WorkbenchContext<'_>, now: f64, toast_on_ok: bool) {
     }
 }
 
-fn draw_toast(
-    ui: &mut Ui,
-    shell: &mut UiShellState,
-    pal: &Palette,
-    full: Rect,
-    now: f64,
-) {
+fn draw_toast(ui: &mut Ui, shell: &mut UiShellState, pal: &Palette, full: Rect, now: f64) {
     if let Some((ref msg, until)) = shell.toast {
         if now < until {
-            let toast_pos = Pos2::new((full.center().x - 190.0).max(full.left() + 20.0), full.bottom() - 56.0);
+            let toast_pos = Pos2::new(
+                (full.center().x - 190.0).max(full.left() + 20.0),
+                full.bottom() - 56.0,
+            );
             egui::Area::new(Id::new("wb_toast"))
                 .order(egui::Order::Tooltip)
                 .fixed_pos(toast_pos)
@@ -2057,11 +2167,11 @@ fn draw_toast(
                         .corner_radius(CornerRadius::same(12))
                         .inner_margin(egui::Margin::symmetric(16, 8))
                         .show(ui, |ui| {
-                            ui.label(
-                                egui::RichText::new(msg)
-                                    .size(13.0)
-                                    .color(if pal.dark { Color32::WHITE } else { pal.text_primary }),
-                            );
+                            ui.label(egui::RichText::new(msg).size(13.0).color(if pal.dark {
+                                Color32::WHITE
+                            } else {
+                                pal.text_primary
+                            }));
                         });
                 });
             ui.ctx().request_repaint();
@@ -2087,10 +2197,8 @@ mod tests {
         assert!((design.left_pad - (CARD_X - SIDEBAR_W)).abs() < 0.01);
         assert!((design.anchor_center_x - ANCHOR_CENTER_X).abs() < 0.01);
 
-        let full_hd = compute_workbench_layout(Rect::from_min_size(
-            Pos2::ZERO,
-            Vec2::new(1920.0, 1080.0),
-        ));
+        let full_hd =
+            compute_workbench_layout(Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0)));
         assert!((full_hd.rail_x - (1920.0 - (DESIGN_W - RAIL_X))).abs() < 0.01);
         assert!((full_hd.scrollbar_x - (full_hd.rail_x - (RAIL_X - SCROLLBAR_X))).abs() < 0.01);
         assert!(full_hd.eff_card_w > CARD_W);

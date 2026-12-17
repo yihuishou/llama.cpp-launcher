@@ -15,9 +15,7 @@ use crate::ui::shell_state::{
     LaunchPhase, NavPage, UiShellState, CTX_PRESET_LABELS_EN, CTX_PRESET_LABELS_ZH,
 };
 use crate::ui::widgets::{figma_launch_toggle, paint_window_controls};
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2,
-};
+use egui::{Align2, Color32, CornerRadius, FontId, Id, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 
 pub fn draw_launch_screen(
     ui: &mut Ui,
@@ -179,7 +177,14 @@ pub fn draw_launch_screen(
     paint_llama_logo(ui.painter(), Pos2::new(cx, anim_logo_y), 93.0, pal.dark);
 
     let word_y = anim_logo_y + 88.0;
-    paint_official_wordmark(&ctx, icons, ui.painter(), Pos2::new(cx, word_y), 265.0, pal.dark);
+    paint_official_wordmark(
+        &ctx,
+        icons,
+        ui.painter(),
+        Pos2::new(cx, word_y),
+        265.0,
+        pal.dark,
+    );
 
     // 5. 按运行阶段绘制中区交互控件
     match phase {
@@ -224,7 +229,8 @@ pub fn draw_launch_screen(
                 } else {
                     Color32::from_rgb(0x9A, 0x10, 0x1E)
                 };
-                ui.painter().rect_filled(err_rect, CornerRadius::same(10), banner_fill);
+                ui.painter()
+                    .rect_filled(err_rect, CornerRadius::same(10), banner_fill);
                 ui.painter().rect_stroke(
                     err_rect,
                     CornerRadius::same(10),
@@ -242,8 +248,11 @@ pub fn draw_launch_screen(
                     Pos2::new(err_rect.right() - 90.0, err_rect.top() + 5.0),
                     Vec2::new(82.0, 26.0),
                 );
-                let log_btn_resp =
-                    ui.interact(log_btn_rect, Id::new("launch_err_view_logs"), Sense::click());
+                let log_btn_resp = ui.interact(
+                    log_btn_rect,
+                    Id::new("launch_err_view_logs"),
+                    Sense::click(),
+                );
                 ui.painter().rect_filled(
                     log_btn_rect,
                     CornerRadius::same(7),
@@ -291,10 +300,8 @@ pub fn draw_launch_screen(
             if !matches!(server_state, ServerState::Stopping)
                 && shell.starting_since.is_some_and(|s| now - s >= 10.0)
             {
-                let cancel_rect = Rect::from_center_size(
-                    Pos2::new(cx, word_y + 138.0),
-                    Vec2::new(108.0, 30.0),
-                );
+                let cancel_rect =
+                    Rect::from_center_size(Pos2::new(cx, word_y + 138.0), Vec2::new(108.0, 30.0));
                 let cancel_resp =
                     ui.interact(cancel_rect, Id::new("launch_cancel_start"), Sense::click());
                 let fill = if cancel_resp.hovered() {
@@ -304,7 +311,8 @@ pub fn draw_launch_screen(
                 } else {
                     launch_pal.bg_input
                 };
-                ui.painter().rect_filled(cancel_rect, CornerRadius::same(9), fill);
+                ui.painter()
+                    .rect_filled(cancel_rect, CornerRadius::same(9), fill);
                 ui.painter().rect_stroke(
                     cancel_rect,
                     CornerRadius::same(9),
@@ -361,7 +369,8 @@ pub fn draw_launch_screen(
     }
 
     // 6. 底部居中 “查看日志 v” -> 上滑切入 Server Logs 页
-    let logs_rect = Rect::from_center_size(Pos2::new(cx, full.bottom() - 44.0), Vec2::new(140.0, 52.0));
+    let logs_rect =
+        Rect::from_center_size(Pos2::new(cx, full.bottom() - 44.0), Vec2::new(140.0, 52.0));
     let logs_resp = ui.interact(logs_rect, Id::new("launch_view_logs"), Sense::click());
     let logs_hover = anim_spring(
         &ctx,
@@ -373,7 +382,11 @@ pub fn draw_launch_screen(
         Align2::CENTER_CENTER,
         i18n::t(i18n::Key::V3ViewLogs, lang),
         FontId::proportional(12.5),
-        lerp_color(launch_pal.text_muted, launch_pal.text_primary, logs_hover.clamp(0.0, 1.0)),
+        lerp_color(
+            launch_pal.text_muted,
+            launch_pal.text_primary,
+            logs_hover.clamp(0.0, 1.0),
+        ),
     );
     paint_chevron(
         ui.painter(),
@@ -382,7 +395,11 @@ pub fn draw_launch_screen(
         ChevronDir::Down,
         Stroke::new(
             2.2,
-            lerp_color(launch_pal.text_soft, launch_pal.text_primary, logs_hover.clamp(0.0, 1.0)),
+            lerp_color(
+                launch_pal.text_soft,
+                launch_pal.text_primary,
+                logs_hover.clamp(0.0, 1.0),
+            ),
         ),
     );
     if logs_resp.hovered() {
@@ -429,8 +446,13 @@ fn draw_idle_controls(
         Id::new("launch_preset_h"),
         if pill_resp.hovered() { 1.0 } else { 0.0 },
     );
-    let pill_bg = lerp_color(pal.launch_control, pal.pill_dark, (hover_t * 0.5).clamp(0.0, 0.7));
-    ui.painter().rect_filled(pill_rect, CornerRadius::same(10), pill_bg);
+    let pill_bg = lerp_color(
+        pal.launch_control,
+        pal.pill_dark,
+        (hover_t * 0.5).clamp(0.0, 0.7),
+    );
+    ui.painter()
+        .rect_filled(pill_rect, CornerRadius::same(10), pill_bg);
     if shell.launch_preset_dropdown_open || pill_resp.hovered() || !pal.dark {
         let st_col = if shell.launch_preset_dropdown_open || pill_resp.hovered() {
             if pal.dark {
@@ -526,7 +548,11 @@ fn draw_idle_controls(
         },
     );
     let sc = 1.0 + 0.04 * s_hover - 0.05 * s_press;
-    let text_col = lerp_color(pal.text_primary, pal.accent, (s_hover * 0.45).clamp(0.0, 0.5));
+    let text_col = lerp_color(
+        pal.text_primary,
+        pal.accent,
+        (s_hover * 0.45).clamp(0.0, 0.5),
+    );
     ui.painter().text(
         start_rect.center() - Vec2::new(14.0, 0.0),
         Align2::CENTER_CENTER,
@@ -538,7 +564,11 @@ fn draw_idle_controls(
         ui.painter(),
         start_rect.center() + Vec2::new(30.0 * sc, 2.0),
         16.0 * sc,
-        lerp_color(pal.text_primary, pal.accent, (s_hover * 0.65).clamp(0.0, 0.7)),
+        lerp_color(
+            pal.text_primary,
+            pal.accent,
+            (s_hover * 0.65).clamp(0.0, 0.7),
+        ),
     );
     if start_resp.hovered() {
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -612,7 +642,10 @@ fn draw_idle_controls(
                                 .show(ui, |ui| {
                                     let row_w = menu_rect.width() - 16.0;
                                     let groups: [(&str, &[usize]); 2] = [
-                                        (i18n::t(i18n::Key::V3PresetCommonTab, lang), &common_indices),
+                                        (
+                                            i18n::t(i18n::Key::V3PresetCommonTab, lang),
+                                            &common_indices,
+                                        ),
                                         (i18n::t(i18n::Key::V3PresetTempTab, lang), &temp_indices),
                                     ];
                                     let mut drawn_any = false;
@@ -656,7 +689,11 @@ fn draw_idle_controls(
                                             } else {
                                                 Color32::TRANSPARENT
                                             };
-                                            ui.painter().rect_filled(r, CornerRadius::same(8), row_bg);
+                                            ui.painter().rect_filled(
+                                                r,
+                                                CornerRadius::same(8),
+                                                row_bg,
+                                            );
                                             ui.painter().circle_filled(
                                                 Pos2::new(r.left() + 14.0, r.center().y),
                                                 4.0,
@@ -747,8 +784,7 @@ fn draw_context_slider(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    let spring_pos =
-        anim_spring(ui.ctx(), Id::new("launch_ctx_idx"), target_pos).clamp(0.0, 5.0);
+    let spring_pos = anim_spring(ui.ctx(), Id::new("launch_ctx_idx"), target_pos).clamp(0.0, 5.0);
 
     let track_rect = Rect::from_min_size(Pos2::new(x0, track_y - 2.0), Vec2::new(track_w, 4.0));
     ui.painter()
@@ -796,8 +832,10 @@ fn draw_context_slider(
         thumb_r + 5.0,
         Color32::from_rgba_unmultiplied(pal.accent.r(), pal.accent.g(), pal.accent.b(), 58),
     );
-    ui.painter().circle_filled(thumb_center, thumb_r, pal.accent);
-    ui.painter().circle_filled(thumb_center, 4.5, Color32::WHITE);
+    ui.painter()
+        .circle_filled(thumb_center, thumb_r, pal.accent);
+    ui.painter()
+        .circle_filled(thumb_center, 4.5, Color32::WHITE);
 }
 
 fn draw_starting_dots(ui: &mut Ui, label: &str, pal: &Palette, cx: f32, y: f32, t: f32) {
@@ -819,7 +857,8 @@ fn draw_starting_dots(ui: &mut Ui, label: &str, pal: &Palette, cx: f32, y: f32, 
         let radius = (1.7 + eased * 2.9) * base_decay;
         let alpha = ((135.0 + eased * 120.0) * (1.0 - i as f32 * 0.08)).clamp(90.0, 255.0) as u8;
         let base_dot = pal.text_primary;
-        let dot_col = Color32::from_rgba_unmultiplied(base_dot.r(), base_dot.g(), base_dot.b(), alpha);
+        let dot_col =
+            Color32::from_rgba_unmultiplied(base_dot.r(), base_dot.g(), base_dot.b(), alpha);
 
         p.circle_filled(Pos2::new(cx - dx, y + 1.0), radius, dot_col);
         p.circle_filled(Pos2::new(cx + dx, y + 1.0), radius, dot_col);

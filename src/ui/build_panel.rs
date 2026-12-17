@@ -42,38 +42,36 @@ pub fn render(
                 env_check.run();
             }
         },
-        |ui| {
-            match &env_check.snapshot().state {
-                crate::env_check::EnvCheckState::Running => {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().color(pal.accent));
-                        ui.label(
-                            RichText::new(i18n::t(i18n::Key::EnvCheckStatusRunning, lang))
-                                .size(13.0)
-                                .color(pal.text_muted),
-                        );
-                    });
-                }
-                crate::env_check::EnvCheckState::Done(results) => {
+        |ui| match &env_check.snapshot().state {
+            crate::env_check::EnvCheckState::Running => {
+                ui.horizontal(|ui| {
+                    ui.add(egui::Spinner::new().color(pal.accent));
                     ui.label(
-                        RichText::new(i18n::t(i18n::Key::EnvCheckStatusDone, lang))
-                            .size(12.5)
+                        RichText::new(i18n::t(i18n::Key::EnvCheckStatusRunning, lang))
+                            .size(13.0)
                             .color(pal.text_muted),
                     );
-                    ui.add_space(8.0);
-                    let entries = crate::env_check::to_entries(results);
-                    render_env_entries(ui, &entries, lang, pal);
-                }
-                crate::env_check::EnvCheckState::Idle => {
-                    if settings.env_check_result.is_empty() {
-                        ui.label(
-                            RichText::new(i18n::t(i18n::Key::EnvCheckStatusIdle, lang))
-                                .size(13.0)
-                                .color(pal.text_muted),
-                        );
-                    } else {
-                        render_env_entries(ui, &settings.env_check_result, lang, pal);
-                    }
+                });
+            }
+            crate::env_check::EnvCheckState::Done(results) => {
+                ui.label(
+                    RichText::new(i18n::t(i18n::Key::EnvCheckStatusDone, lang))
+                        .size(12.5)
+                        .color(pal.text_muted),
+                );
+                ui.add_space(8.0);
+                let entries = crate::env_check::to_entries(results);
+                render_env_entries(ui, &entries, lang, pal);
+            }
+            crate::env_check::EnvCheckState::Idle => {
+                if settings.env_check_result.is_empty() {
+                    ui.label(
+                        RichText::new(i18n::t(i18n::Key::EnvCheckStatusIdle, lang))
+                            .size(13.0)
+                            .color(pal.text_muted),
+                    );
+                } else {
+                    render_env_entries(ui, &settings.env_check_result, lang, pal);
                 }
             }
         },
@@ -315,7 +313,11 @@ fn render_build_status(
             };
             ui.horizontal(|ui| {
                 ui.add(egui::Spinner::new().color(pal.accent));
-                ui.label(RichText::new(i18n::t(key, lang)).size(13.0).color(pal.text_soft));
+                ui.label(
+                    RichText::new(i18n::t(key, lang))
+                        .size(13.0)
+                        .color(pal.text_soft),
+                );
             });
             ui.label(
                 RichText::new(i18n::t(i18n::Key::BuildLogHint, lang))
@@ -365,7 +367,11 @@ fn render_clone_status(
             } else {
                 i18n::Key::BuildStatusCloning
             };
-            ui.label(RichText::new(i18n::t(key, lang)).size(12.5).color(pal.text_soft));
+            ui.label(
+                RichText::new(i18n::t(key, lang))
+                    .size(12.5)
+                    .color(pal.text_soft),
+            );
             if let Some(percent) = status.percent {
                 let frac = (percent as f32 / 100.0).clamp(0.0, 1.0);
                 let (rect, _) =
@@ -401,7 +407,11 @@ fn render_clone_status(
             } else {
                 i18n::Key::BuildCloneDone
             };
-            ui.label(RichText::new(i18n::t(key, lang)).size(12.5).color(pal.ok_green));
+            ui.label(
+                RichText::new(i18n::t(key, lang))
+                    .size(12.5)
+                    .color(pal.ok_green),
+            );
             ui.label(
                 RichText::new(path.display().to_string())
                     .size(12.0)
@@ -525,8 +535,7 @@ fn render_option_group(
         return;
     }
     for (idx, &(option, desc)) in crate::build::cmake_options(group).iter().enumerate() {
-        let mut checked =
-            crate::build::is_option_selected(&settings.build_cmake_options, option);
+        let mut checked = crate::build::is_option_selected(&settings.build_cmake_options, option);
         let label = option_display_label(option, desc, lang);
         if widgets::figma_toggle_row(
             ui,
@@ -631,14 +640,22 @@ fn render_env_entries(
         };
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-            ui.label(RichText::new(i18n::t(key, lang)).size(13.0).color(pal.text_soft));
+            ui.label(
+                RichText::new(i18n::t(key, lang))
+                    .size(13.0)
+                    .color(pal.text_soft),
+            );
 
             let required = if entry.required {
                 i18n::Key::EnvCheckTagRequired
             } else {
                 i18n::Key::EnvCheckTagOptional
             };
-            ui.label(RichText::new(i18n::t(required, lang)).size(12.0).color(pal.text_dim));
+            ui.label(
+                RichText::new(i18n::t(required, lang))
+                    .size(12.0)
+                    .color(pal.text_dim),
+            );
 
             let (tag, color) = if entry.found {
                 (i18n::Key::EnvCheckTagFound, pal.ok_green)
@@ -648,7 +665,11 @@ fn render_env_entries(
             ui.label(RichText::new(i18n::t(tag, lang)).size(12.0).color(color));
 
             if !entry.version.is_empty() {
-                ui.label(RichText::new(&entry.version).size(12.0).color(pal.text_muted));
+                ui.label(
+                    RichText::new(&entry.version)
+                        .size(12.0)
+                        .color(pal.text_muted),
+                );
             }
         });
     }

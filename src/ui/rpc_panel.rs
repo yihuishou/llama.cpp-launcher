@@ -382,8 +382,7 @@ pub fn render(
                 );
                 ui.add_space(6.0);
                 if settings.device_list_output.is_empty()
-                    || settings.device_list_output
-                        == i18n::t(i18n::Key::HintDeviceListEmpty, lang)
+                    || settings.device_list_output == i18n::t(i18n::Key::HintDeviceListEmpty, lang)
                 {
                     ui.label(
                         egui::RichText::new(i18n::t(i18n::Key::HintDeviceListEmpty, lang))
@@ -484,7 +483,11 @@ pub fn render(
                     None,
                     pal,
                 );
-                ui.label(egui::RichText::new(&size_text).size(12.5).color(pal.text_muted));
+                ui.label(
+                    egui::RichText::new(&size_text)
+                        .size(12.5)
+                        .color(pal.text_muted),
+                );
             });
             ui.add_space(10.0);
             if widgets::figma_auto_pill(
@@ -503,11 +506,9 @@ pub fn render(
                             log::info!("已清除 RPC 缓存目录: {}", cache_dir.display());
                             invalidate_dir_size_cache();
                         }
-                        Err(e) => log::error!(
-                            "清除 RPC 缓存目录失败: {} - {}",
-                            cache_dir.display(),
-                            e
-                        ),
+                        Err(e) => {
+                            log::error!("清除 RPC 缓存目录失败: {} - {}", cache_dir.display(), e)
+                        }
                     }
                 }
             }

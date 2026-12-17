@@ -104,12 +104,12 @@ impl NavPage {
 pub const CTX_PRESET_LABELS_ZH: [&str; 6] = ["预设值", "10K", "125K", "256K", "512K", "1M"];
 pub const CTX_PRESET_LABELS_EN: [&str; 6] = ["Preset", "10K", "125K", "256K", "512K", "1M"];
 /// 与上面 6 个档位一一对应的 `context`（以 k=1024 为单位），`None` 表示跟随当前预设
-pub const CTX_PRESET_KS: [Option<usize>; 6] = [None, Some(10), Some(125), Some(256), Some(512), Some(1024)];
+pub const CTX_PRESET_KS: [Option<usize>; 6] =
+    [None, Some(10), Some(125), Some(256), Some(512), Some(1024)];
 
 /// 预设色标轮播调色板（12 色）
 pub const PRESET_COLOR_SWATCHES: [&str; 12] = [
-    "#34C759", "#FF8C1A", "#3B7BFF", "#E6324B",
-    "#A855F7", "#06B6D4", "#EC4899", "#EAB308",
+    "#34C759", "#FF8C1A", "#3B7BFF", "#E6324B", "#A855F7", "#06B6D4", "#EC4899", "#EAB308",
     "#10B981", "#6366F1", "#F97316", "#64748B",
 ];
 

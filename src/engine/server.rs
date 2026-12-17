@@ -2108,7 +2108,9 @@ mod adv_params_tests {
         s.offline_mode = true;
         s.web_ui_enabled = false;
         let cmd = mgr.build_launch_command(&s);
-        assert!(cmd.contains("models/qwen.gguf.part1of3") || cmd.contains(r"models\qwen.gguf.part1of3"));
+        assert!(
+            cmd.contains("models/qwen.gguf.part1of3") || cmd.contains(r"models\qwen.gguf.part1of3")
+        );
         assert!(cmd.contains("--offline"));
         assert!(cmd.contains("--no-webui"));
 
@@ -2135,7 +2137,9 @@ mod adv_params_tests {
             inner.log_revision = inner.log_revision.wrapping_add(1);
         }
         assert!(mgr.is_listening());
-        let snapshot = mgr.logs_if_changed(&mut rev).expect("should detect new revision");
+        let snapshot = mgr
+            .logs_if_changed(&mut rev)
+            .expect("should detect new revision");
         assert_eq!(snapshot.len(), 1);
         assert!(mgr.logs_if_changed(&mut rev).is_none());
 

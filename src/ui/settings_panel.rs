@@ -214,7 +214,12 @@ pub fn render(
                 {
                     if settings_manager.save(settings).is_ok() {
                         toast = Some(
-                            if is_zh { "配置已保存" } else { "Config saved" }.to_string(),
+                            if is_zh {
+                                "配置已保存"
+                            } else {
+                                "Config saved"
+                            }
+                            .to_string(),
                         );
                     }
                 }
@@ -231,7 +236,12 @@ pub fn render(
                     if let Ok(s) = settings_manager.load() {
                         *settings = s;
                         toast = Some(
-                            if is_zh { "配置已重新加载" } else { "Config reloaded" }.to_string(),
+                            if is_zh {
+                                "配置已重新加载"
+                            } else {
+                                "Config reloaded"
+                            }
+                            .to_string(),
                         );
                     }
                 }
@@ -333,12 +343,9 @@ pub fn render(
                     settings.theme_mode != "light" && settings.theme_mode != "dark",
                 ),
             ];
-            if let Some(idx) = widgets::figma_chip_group(
-                ui,
-                ui.id().with("settings_theme_mode"),
-                &theme_opts,
-                pal,
-            ) {
+            if let Some(idx) =
+                widgets::figma_chip_group(ui, ui.id().with("settings_theme_mode"), &theme_opts, pal)
+            {
                 settings.theme_mode = match idx {
                     0 => "light".to_string(),
                     1 => "dark".to_string(),

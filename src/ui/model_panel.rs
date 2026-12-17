@@ -705,34 +705,34 @@ fn draw_model_card(
                             );
                         }
 
-                        ui.with_layout(
-                            egui::Layout::left_to_right(egui::Align::Center),
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 8.0;
-                                if figma_radio_circle(ui, selected, pal) {
-                                    on_select(file_path.to_path_buf());
-                                }
-                                let title_rt = egui::RichText::new(filename)
-                                    .size(13.5)
-                                    .color(if selected {
-                                        pal.text_primary
-                                    } else {
-                                        pal.text_soft
-                                    });
-                                let title_rt = if selected { title_rt.strong() } else { title_rt };
-                                let lbl = ui.add(
-                                    egui::Label::new(title_rt)
-                                        .truncate()
-                                        .sense(egui::Sense::click()),
-                                );
-                                if lbl.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                                }
-                                if lbl.clicked() {
-                                    on_select(file_path.to_path_buf());
-                                }
-                            },
-                        );
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.spacing_mut().item_spacing.x = 8.0;
+                            if figma_radio_circle(ui, selected, pal) {
+                                on_select(file_path.to_path_buf());
+                            }
+                            let title_rt =
+                                egui::RichText::new(filename).size(13.5).color(if selected {
+                                    pal.text_primary
+                                } else {
+                                    pal.text_soft
+                                });
+                            let title_rt = if selected {
+                                title_rt.strong()
+                            } else {
+                                title_rt
+                            };
+                            let lbl = ui.add(
+                                egui::Label::new(title_rt)
+                                    .truncate()
+                                    .sense(egui::Sense::click()),
+                            );
+                            if lbl.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if lbl.clicked() {
+                                on_select(file_path.to_path_buf());
+                            }
+                        });
                     },
                 );
 
@@ -746,16 +746,10 @@ fn draw_model_card(
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
                         for (text, color) in &tags {
-                            let tag_fill = mix_color(
-                                pal.bg_card,
-                                *color,
-                                if pal.dark { 0.18 } else { 0.14 },
-                            );
-                            let tag_stroke = mix_color(
-                                pal.bg_card,
-                                *color,
-                                if pal.dark { 0.65 } else { 0.58 },
-                            );
+                            let tag_fill =
+                                mix_color(pal.bg_card, *color, if pal.dark { 0.18 } else { 0.14 });
+                            let tag_stroke =
+                                mix_color(pal.bg_card, *color, if pal.dark { 0.65 } else { 0.58 });
                             let tag_text = if pal.dark {
                                 lighten_accent(*color, 0.35)
                             } else {
@@ -767,11 +761,7 @@ fn draw_model_card(
                                 .corner_radius(egui::CornerRadius::same(6))
                                 .inner_margin(egui::Margin::symmetric(8, 2))
                                 .show(ui, |ui| {
-                                    ui.label(
-                                        egui::RichText::new(text)
-                                            .size(11.5)
-                                            .color(tag_text),
-                                    );
+                                    ui.label(egui::RichText::new(text).size(11.5).color(tag_text));
                                 });
                         }
                     });
@@ -788,7 +778,14 @@ fn figma_radio_circle(ui: &mut egui::Ui, selected: bool, pal: &Palette) -> bool 
     p.circle_stroke(
         center,
         7.5,
-        egui::Stroke::new(1.3, if selected { pal.accent } else { pal.border_input }),
+        egui::Stroke::new(
+            1.3,
+            if selected {
+                pal.accent
+            } else {
+                pal.border_input
+            },
+        ),
     );
     if selected {
         p.circle_filled(center, 4.0, pal.accent);
@@ -1136,7 +1133,12 @@ fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language, pal: &Palette)
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
                 .unwrap_or_default();
-            detail_row(ui, i18n::t(i18n::Key::DetailsFileName, lang), &file_name, pal);
+            detail_row(
+                ui,
+                i18n::t(i18n::Key::DetailsFileName, lang),
+                &file_name,
+                pal,
+            );
 
             match state.kind {
                 ToolKind::Split => {
@@ -1264,9 +1266,11 @@ fn render_tool_dialog(ctx: &egui::Context, lang: &i18n::Language, pal: &Palette)
                             state.input.clone(),
                             state.split_size.trim().to_string(),
                         ),
-                        ToolKind::Merge => {
-                            ToolHandle::start_merge(tool_path, state.input.clone(), output_path.clone())
-                        }
+                        ToolKind::Merge => ToolHandle::start_merge(
+                            tool_path,
+                            state.input.clone(),
+                            output_path.clone(),
+                        ),
                     };
                     TOOL_HANDLE.with(|cell| *cell.borrow_mut() = Some(handle));
                     close = true;
@@ -1453,12 +1457,7 @@ pub fn render(
         pal,
         card_w,
         |ui| {
-            widgets::figma_field_header(
-                ui,
-                i18n::t(i18n::Key::LabelModelDir, lang),
-                None,
-                pal,
-            );
+            widgets::figma_field_header(ui, i18n::t(i18n::Key::LabelModelDir, lang), None, pal);
             ui.add_space(6.0);
             let mut dir_str = settings.model_dir.to_string_lossy().to_string();
             let input_w = (card_w - 118.0).max(240.0);
@@ -1559,9 +1558,10 @@ pub fn render(
                 },
                 &mut |path| {
                     let lang = lang.clone();
-                    pending_promise = Some(Promise::spawn_thread("load_model_details", move || {
-                        load_model_details(&path, &lang)
-                    }));
+                    pending_promise =
+                        Some(Promise::spawn_thread("load_model_details", move || {
+                            load_model_details(&path, &lang)
+                        }));
                 },
                 &mut |request| {
                     tool_request = Some(request);
@@ -1596,9 +1596,10 @@ pub fn render(
                 },
                 &mut |path| {
                     let lang = lang.clone();
-                    pending_promise = Some(Promise::spawn_thread("load_model_details", move || {
-                        load_model_details(&path, &lang)
-                    }));
+                    pending_promise =
+                        Some(Promise::spawn_thread("load_model_details", move || {
+                            load_model_details(&path, &lang)
+                        }));
                 },
                 &mut |_| {},
                 lang,
@@ -1631,9 +1632,10 @@ pub fn render(
                 },
                 &mut |path| {
                     let lang = lang.clone();
-                    pending_promise = Some(Promise::spawn_thread("load_model_details", move || {
-                        load_model_details(&path, &lang)
-                    }));
+                    pending_promise =
+                        Some(Promise::spawn_thread("load_model_details", move || {
+                            load_model_details(&path, &lang)
+                        }));
                 },
                 &mut |_| {},
                 lang,

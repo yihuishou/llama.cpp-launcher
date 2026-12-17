@@ -232,7 +232,11 @@ impl Palette {
                         .round()
                         .clamp(0.0, 255.0) as u8
                 };
-                Color32::from_rgb(c(base.r(), tint.r()), c(base.g(), tint.g()), c(base.b(), tint.b()))
+                Color32::from_rgb(
+                    c(base.r(), tint.r()),
+                    c(base.g(), tint.g()),
+                    c(base.b(), tint.b()),
+                )
             };
             Self {
                 dark: false,
@@ -329,11 +333,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool, accent: Color32) {
 }
 
 /// 垂直线性渐变矩形绘制（纯顶点网格，无显存纹理开销）
-pub fn paint_vertical_gradient(
-    painter: &egui::Painter,
-    rect: Rect,
-    stops: &[(f32, Color32)],
-) {
+pub fn paint_vertical_gradient(painter: &egui::Painter, rect: Rect, stops: &[(f32, Color32)]) {
     if stops.len() < 2 || rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }

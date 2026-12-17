@@ -50,8 +50,12 @@ pub struct LoadParams {
 }
 
 enum Command {
-    Probe { server_path: std::path::PathBuf },
-    Refresh { base_url: String },
+    Probe {
+        server_path: std::path::PathBuf,
+    },
+    Refresh {
+        base_url: String,
+    },
     Load {
         base_url: String,
         model: String,
@@ -137,7 +141,6 @@ impl RouterHandle {
     pub fn unload(&self, base_url: String, model: String) {
         let _ = self.tx.send(Command::Unload { base_url, model });
     }
-
 }
 
 impl Drop for RouterHandle {
@@ -166,21 +169,19 @@ fn run_worker(rx: Receiver<Command>, status: Arc<Mutex<RouterStatus>>, cancel: A
                 s.supported = Some(supported);
                 s.revision = s.revision.wrapping_add(1);
             }
-            Command::Refresh { base_url } => {
-                match fetch_models(&agent, &base_url) {
-                    Ok(models) => {
-                        let mut s = status.lock().unwrap();
-                        s.models = models;
-                        s.last_error = None;
-                        s.revision = s.revision.wrapping_add(1);
-                    }
-                    Err(e) => {
-                        let mut s = status.lock().unwrap();
-                        s.last_error = Some(e);
-                        s.revision = s.revision.wrapping_add(1);
-                    }
+            Command::Refresh { base_url } => match fetch_models(&agent, &base_url) {
+                Ok(models) => {
+                    let mut s = status.lock().unwrap();
+                    s.models = models;
+                    s.last_error = None;
+                    s.revision = s.revision.wrapping_add(1);
                 }
-            }
+                Err(e) => {
+                    let mut s = status.lock().unwrap();
+                    s.last_error = Some(e);
+                    s.revision = s.revision.wrapping_add(1);
+                }
+            },
             Command::Load {
                 base_url,
                 model,
@@ -249,7 +250,9 @@ fn probe_router_support(server_path: &std::path::Path) -> bool {
         return false;
     }
     let mut cmd = std::process::Command::new(server_path);
-    cmd.arg("--help").stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    cmd.arg("--help")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
     #[cfg(target_os = "windows")]
     cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     let Ok(output) = cmd.output() else {
@@ -273,15 +276,18 @@ fn fetch_models(agent: &ureq::Agent, base_url: &str) -> Result<Vec<RouterModelIn
         .body_mut()
         .read_to_string()
         .map_err(|e| format!("read /models body failed: {}", e))?;
-    let value: Value = serde_json::from_str(&body)
-        .map_err(|e| format!("parse /models JSON failed: {}", e))?;
+    let value: Value =
+        serde_json::from_str(&body).map_err(|e| format!("parse /models JSON failed: {}", e))?;
 
     let arr: &Vec<Value> = if let Some(a) = value.get("models").and_then(|v| v.as_array()) {
         a
     } else if let Some(a) = value.as_array() {
         a
     } else {
-        return Err(format!("unexpected /models shape: {}", body.chars().take(120).collect::<String>()));
+        return Err(format!(
+            "unexpected /models shape: {}",
+            body.chars().take(120).collect::<String>()
+        ));
     };
 
     let mut out = Vec::with_capacity(arr.len());
@@ -351,8 +357,14 @@ mod tests {
 
     #[test]
     fn base_url_normalizes_wildcard_host() {
-        assert_eq!(base_url_from_settings("0.0.0.0", 8080), "http://127.0.0.1:8080");
+        assert_eq!(
+            base_url_from_settings("0.0.0.0", 8080),
+            "http://127.0.0.1:8080"
+        );
         assert_eq!(base_url_from_settings("", 9931), "http://127.0.0.1:9931");
-        assert_eq!(base_url_from_settings("192.168.1.5", 1234), "http://192.168.1.5:1234");
+        assert_eq!(
+            base_url_from_settings("192.168.1.5", 1234),
+            "http://192.168.1.5:1234"
+        );
     }
 }
