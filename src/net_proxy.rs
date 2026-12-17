@@ -37,6 +37,16 @@ pub fn build_agent() -> ureq::Agent {
     builder.build().into()
 }
 
+/// 构建仅用于本机回环地址（localhost / 127.0.0.1）的 ureq Agent：
+/// 不带系统代理、不设 UA，避免 Clash 等系统代理把本地 router 请求错误转发。
+/// 连接超时沿用统一常量，防止服务无响应时卡死 UI 线程。
+pub fn build_local_agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(std::time::Duration::from_secs(NETWORK_TIMEOUT_SECS)))
+        .build()
+        .into()
+}
+
 /// 读取 Windows 系统代理（注册表），返回 ureq Proxy（调试/堆积时返回 None）
 #[cfg(target_os = "windows")]
 pub fn system_proxy() -> Option<ureq::Proxy> {

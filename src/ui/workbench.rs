@@ -41,6 +41,7 @@ pub struct WorkbenchContext<'a> {
     pub shell: &'a mut UiShellState,
     pub server_manager: &'a mut ServerManager,
     pub rpc_manager: &'a mut RpcManager,
+    pub router_handle: &'a crate::engine::router::RouterHandle,
     pub telemetry: &'a TelemetrySnapshot,
     pub downloader: &'a crate::downloader::DownloadHandle,
     pub check_update: &'a mut Option<poll_promise::Promise<(String, Option<String>)>>,
@@ -313,7 +314,19 @@ fn draw_active_page_content(
             pal,
             card_w,
         ),
-        NavPage::Model => model_panel::render(ui, wc.settings, wc.lang, pal, card_w),
+        NavPage::Model => {
+            let mut tops = crate::ui::router_panel::render(
+                ui,
+                wc.settings,
+                wc.router_handle,
+                wc.server_manager,
+                wc.lang,
+                pal,
+                card_w,
+            );
+            tops.extend(model_panel::render(ui, wc.settings, wc.lang, pal, card_w));
+            tops
+        }
         NavPage::Params => {
             let hl = wc.shell.search_query.clone();
             params_panel::render(ui, wc.settings, wc.lang, &hl, None, pal, card_w)

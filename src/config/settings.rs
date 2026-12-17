@@ -823,6 +823,11 @@ fn default_true() -> bool {
     true
 }
 
+/// router 默认最大驻留模型数（对齐 llama.cpp --models-max 默认值）
+fn default_router_models_max() -> usize {
+    4
+}
+
 // 多模态（mmproj / mtmd / video）默认值
 fn default_mmproj_auto() -> String {
     "auto".to_string()
@@ -2383,6 +2388,20 @@ pub struct AppSettings {
     #[serde(default)]
     pub alias: String, // --alias
 
+    // ── Router 模式（llama.cpp 2025-12+，不带 -m 启动，按请求 model 字段路由）──
+    /// 启用 router 模式：不传 --model，模型按请求 model 字段按需加载/卸载
+    #[serde(default)]
+    pub router_mode: bool,
+    /// router 最大同时驻留模型数（--models-max，默认 4）
+    #[serde(default = "default_router_models_max")]
+    pub router_models_max: usize,
+    /// 关闭按需自动加载，必须显式 POST /models/load（--no-models-autoload）
+    #[serde(default)]
+    pub router_no_autoload: bool,
+    /// 逐模型 INI 预设文件路径（--models-preset）
+    #[serde(default)]
+    pub router_preset_path: PathBuf,
+
     // 推理参数（以 k 为单位存储，1k = 1024）
     #[serde(
         default = "default_context",
@@ -3174,6 +3193,10 @@ impl Default for AppSettings {
             dflash_path: PathBuf::new(),
             model_dir: PathBuf::new(),
             alias: String::new(),
+            router_mode: false,
+            router_models_max: default_router_models_max(),
+            router_no_autoload: false,
+            router_preset_path: PathBuf::new(),
             context: 4,       // 4k = 4096
             batch_size: 2.0,  // 2k = 2048
             ubatch_size: 0.5, // 0.5k = 512

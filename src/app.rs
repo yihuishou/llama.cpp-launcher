@@ -2,6 +2,7 @@ use crate::build::{BuildHandle, BuildLog, CloneHandle};
 use crate::config::settings::{AppSettings, SettingsManager};
 use crate::downloader::DownloadHandle;
 use crate::engine::rpc::{RpcManager, RpcState};
+use crate::engine::router::RouterHandle;
 use crate::engine::server::{ServerManager, ServerState};
 use crate::env_check::{self, EnvCheckHandle, EnvCheckState};
 use crate::i18n::{self, Language};
@@ -20,6 +21,7 @@ pub struct LlamaLauncherApp {
     settings_manager: SettingsManager,
     server_manager: ServerManager,
     rpc_manager: RpcManager,
+    router_handle: RouterHandle,
     downloader: DownloadHandle,
     updater: crate::updater::UpdaterHandle,
     env_check: EnvCheckHandle,
@@ -47,6 +49,8 @@ pub struct LlamaLauncherApp {
     last_saved_snapshot: Vec<u8>,
     realtime_save_buf: Vec<u8>,
     last_realtime_check_at: f64,
+    last_router_refresh: f64,
+    router_probed: bool,
 }
 
 impl LlamaLauncherApp {
@@ -79,6 +83,7 @@ impl LlamaLauncherApp {
 
         let server_manager = ServerManager::new();
         let rpc_manager = RpcManager::new();
+        let router_handle = RouterHandle::new();
 
         // Figma 3.0 采用 1301x830 1:1 像素基准，无需 Zoom 倍率放大
         cc.egui_ctx.set_zoom_factor(1.0);
@@ -143,6 +148,7 @@ impl LlamaLauncherApp {
             settings_manager,
             server_manager,
             rpc_manager,
+            router_handle,
             downloader: DownloadHandle::new(),
             updater: crate::updater::UpdaterHandle::new(),
             env_check: EnvCheckHandle::new(),
@@ -170,6 +176,8 @@ impl LlamaLauncherApp {
             last_saved_snapshot,
             realtime_save_buf,
             last_realtime_check_at: 0.0,
+            last_router_refresh: 0.0,
+            router_probed: false,
         }
     }
 
@@ -320,6 +328,29 @@ impl eframe::App for LlamaLauncherApp {
 
         self.server_manager.poll_logs();
         self.rpc_manager.poll();
+
+        // Router 能力探测（启用 router 后一次性探测 server 是否支持）
+        if self.settings.router_mode && !self.router_probed && !self.settings.server_path.as_os_str().is_empty() {
+            self.router_probed = true;
+            self.router_handle
+                .probe_support(self.settings.server_path.clone());
+        }
+        if !self.settings.router_mode {
+            self.router_probed = false;
+        }
+
+        // Router 模式下周期性刷新模型列表（2s 节流，仅运行时）
+        if self.settings.router_mode && self.server_manager.is_running() {
+            let now = ctx.input(|i| i.time);
+            if now - self.last_router_refresh >= 2.0 {
+                self.last_router_refresh = now;
+                let base = crate::engine::router::base_url_from_settings(
+                    &self.settings.host,
+                    self.settings.port,
+                );
+                self.router_handle.refresh(base);
+            }
+        }
 
         // 启动页运行计时器 / 启动超时计时器维护
         let now_app = ctx.input(|i| i.time);
@@ -603,6 +634,7 @@ impl LlamaLauncherApp {
             shell: &mut self.shell,
             server_manager: &mut self.server_manager,
             rpc_manager: &mut self.rpc_manager,
+            router_handle: &self.router_handle,
             telemetry: telemetry_snap,
             downloader: &self.downloader,
             check_update: &mut self.check_update,

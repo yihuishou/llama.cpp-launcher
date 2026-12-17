@@ -355,6 +355,8 @@ impl ServerManager {
         mcp_arg: Option<(&'static str, String)>,
     ) -> Vec<String> {
         let is_kvmem = settings.llama_cpp_type_effective().is_kvmem();
+        // Router 模式：不绑定单一模型，模型级参数交给 preset/请求，避免与 router 冲突
+        let router = settings.router_mode;
 
         let mut args: Vec<String> = Vec::new();
 
@@ -370,8 +372,27 @@ impl ServerManager {
             args.push(clean_endpoints);
         }
 
-        args.push("--model".to_string());
-        args.push(model_path.display().to_string());
+        if router {
+            // Router 模式：不传 --model，由 router 按请求 model 字段路由
+            if !settings.model_dir.as_os_str().is_empty() {
+                args.push("--models-dir".to_string());
+                args.push(settings.model_dir.display().to_string());
+            }
+            if !settings.router_preset_path.as_os_str().is_empty() {
+                args.push("--models-preset".to_string());
+                args.push(settings.router_preset_path.display().to_string());
+            }
+            if settings.router_models_max > 0 {
+                args.push("--models-max".to_string());
+                args.push(settings.router_models_max.to_string());
+            }
+            if settings.router_no_autoload {
+                args.push("--no-models-autoload".to_string());
+            }
+        } else {
+            args.push("--model".to_string());
+            args.push(model_path.display().to_string());
+        }
         args.push("--host".to_string());
         args.push(settings.host.clone());
         args.push("--port".to_string());
@@ -538,7 +559,7 @@ impl ServerManager {
         }
 
         // 多模态投影
-        if !settings.mmproj_path.as_os_str().is_empty() {
+        if !router && !settings.mmproj_path.as_os_str().is_empty() {
             args.push("--mmproj".to_string());
             args.push(settings.mmproj_path.display().to_string());
         }
@@ -587,14 +608,14 @@ impl ServerManager {
             args.push(settings.video_ffmpeg_dir.clone());
         }
 
-        // 模型别名
-        if !settings.alias.is_empty() {
+        // 模型别名（router 模式下属于模型级参数，由 preset 提供）
+        if !router && !settings.alias.is_empty() {
             args.push("--alias".to_string());
             args.push(settings.alias.clone());
         }
 
-        // DFlash / Speculative Decoding 参数
-        if !settings.dflash_path.as_os_str().is_empty() {
+        // DFlash / Speculative Decoding 参数（模型级，router 模式跳过）
+        if !router && !settings.dflash_path.as_os_str().is_empty() {
             args.push("--model-draft".to_string());
             args.push(settings.dflash_path.display().to_string());
         }
@@ -986,7 +1007,7 @@ impl ServerManager {
             args.push("--logit-bias".to_string());
             args.push(settings.logit_bias.clone());
         }
-        if !settings.lora_path.is_empty() {
+        if !router && !settings.lora_path.is_empty() {
             args.push("--lora".to_string());
             args.push(settings.lora_path.clone());
         }
@@ -1175,7 +1196,16 @@ impl ServerManager {
         let server_path = settings.server_path.clone();
         let model_path = settings.model_path.clone();
 
-        if server_path.as_os_str().is_empty() || model_path.as_os_str().is_empty() {
+        // Router 模式不绑定单一模型，但至少要有一个模型来源（目录或 preset）
+        if settings.router_mode {
+            if server_path.as_os_str().is_empty()
+                || (settings.model_dir.as_os_str().is_empty()
+                    && settings.router_preset_path.as_os_str().is_empty())
+            {
+                self.state = ServerState::Error(ErrorInfo::Key(i18n::Key::ErrServerModelMissing));
+                return;
+            }
+        } else if server_path.as_os_str().is_empty() || model_path.as_os_str().is_empty() {
             self.state = ServerState::Error(ErrorInfo::Key(i18n::Key::ErrServerModelMissing));
             return;
         }
