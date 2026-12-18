@@ -955,13 +955,14 @@ pub fn figma_custom_scrollbar(
     viewport_height: f32,
     pal: &Palette,
 ) {
-    let p = ui.painter();
-    p.rect_filled(track_rect, CornerRadius::same(4), pal.bg_card);
-
     let max_scroll = (content_height - viewport_height).max(0.0);
     if max_scroll <= 1.0 {
+        // 内容未超出视口时整条滚动条（含轨道底色）都不绘制，避免右侧出现空白滚动条轨道
         return;
     }
+
+    let p = ui.painter();
+    p.rect_filled(track_rect, CornerRadius::same(4), pal.bg_card);
 
     let frac = (viewport_height / content_height.max(1.0)).clamp(0.10, 0.85);
     let thumb_h = (track_rect.height() * frac).max(38.0);

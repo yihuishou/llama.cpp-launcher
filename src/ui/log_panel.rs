@@ -167,8 +167,9 @@ fn render_log_entries(
             // 按实测卡片顶部/工具栏已占用高度自适应计算日志区高度，保证卡片完整落在窗口内且外层不出现滚动条
             let win_h = ui.ctx().content_rect().height();
             let consumed_above_box = (ui.cursor().top() - card_top_y).max(90.0);
-            // 128(顶栏) + 20(底边距) + 24(内框上下边距) + 30(卡片底边距) + 10(防抖余量) = 212
-            let log_h = (win_h - consumed_above_box - 212.0).max(180.0);
+            // 128(顶栏) + 20(底边距) + 24(内框上下边距) + 30(卡片底边距) + 26(余量，覆盖真实字体/样式度量差异)
+            // 留足余量确保内容高度严格小于视口，避免外层工作台滚动区出现可滚动量，滚轮在日志框边界连锁时带动整页抖动
+            let log_h = (win_h - consumed_above_box - 228.0).max(180.0);
             let mut viewport_rect = egui::Rect::NOTHING;
             let drag_id = egui::Id::new((scroll_salt, "drag_scroll_y"));
             let pending_drag_y = ui.ctx().data(|d| d.get_temp::<f32>(drag_id));

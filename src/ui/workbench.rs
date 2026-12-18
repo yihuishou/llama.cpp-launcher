@@ -169,22 +169,27 @@ pub fn draw_workbench(ui: &mut Ui, wc: &mut WorkbenchContext<'_>, pal: &Palette)
 
     let mut section_tops: Vec<f32> = Vec::new();
     let mut scroll_ui = ui.new_child(egui::UiBuilder::new().max_rect(scroll_area_rect));
-    let scroll_out = ScrollArea::vertical()
+    let mut outer_scroll = ScrollArea::vertical()
         .id_salt(scroll_id)
         .vertical_scroll_offset(current_scroll)
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(&mut scroll_ui, |ui| {
-            ui.set_width(scroll_area_rect.width());
-            ui.add_space(128.0);
-            ui.horizontal(|ui| {
-                ui.add_space(layout.left_pad);
-                ui.vertical(|ui| {
-                    ui.set_width(eff_card_w);
-                    section_tops = draw_active_page_content(ui, wc, pal, eff_card_w, now);
-                });
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+    if is_log_page {
+        // 日志页卡片高度已按视口自适应铺满，页面本身不应滚动；
+        // 禁用外层滚轮/拖拽，避免日志框到达边界后滚轮连锁带动整页（卡片）轻微位移
+        outer_scroll = outer_scroll.scroll_source(egui::scroll_area::ScrollSource::NONE);
+    }
+    let scroll_out = outer_scroll.show(&mut scroll_ui, |ui| {
+        ui.set_width(scroll_area_rect.width());
+        ui.add_space(128.0);
+        ui.horizontal(|ui| {
+            ui.add_space(layout.left_pad);
+            ui.vertical(|ui| {
+                ui.set_width(eff_card_w);
+                section_tops = draw_active_page_content(ui, wc, pal, eff_card_w, now);
             });
-            ui.add_space(if is_log_page { 20.0 } else { 48.0 });
         });
+        ui.add_space(if is_log_page { 20.0 } else { 48.0 });
+    });
     let content_h = scroll_out.content_size.y;
     let new_scroll = scroll_out.state.clamped_offset().y;
     wc.shell.scroll_offsets[wc.shell.active_page.as_index()] = new_scroll;
