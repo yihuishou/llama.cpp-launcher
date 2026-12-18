@@ -84,7 +84,11 @@ jobs:
           path: dist/
 
   build-linux:
-    runs-on: ubuntu-latest
+    # 必须固定到 glibc ≤ 2.35 的构建环境（Ubuntu 22.04），不能跟随 ubuntu-latest：
+    # runner 升级到 Ubuntu 26.04（glibc 2.43）后，产物会携带过高的 GLIBC_2.43 符号，
+    # 在 Ubuntu 22.04/24.04 上加载阶段就报 "version `GLIBC_2.43' not found"。
+    # aarch64 交叉工具链同样取自该 runner（apt 的 gcc-aarch64-linux-gnu），与 x86_64 一致。
+    runs-on: ubuntu-22.04
     strategy:
       matrix:
         include:
@@ -117,6 +121,22 @@ jobs:
 
       - name: Build release
         run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Verify GLIBC ABI ceiling (≤ 2.35)
+        run: |
+          set -euo pipefail
+          BIN="target/${{ matrix.target }}/release/llama_cpp_launcher"
+          MAX_GLIBC=$(strings "$BIN" \
+            | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' \
+            | sed 's/^GLIBC_//' \
+            | sort -Vu | tail -n1 || true)
+          echo "最高 GLIBC 符号版本: ${MAX_GLIBC:-<none>}"
+          # Ubuntu 22.04 = glibc 2.35，24.04 = 2.39；只要不超过 2.35 即可向上兼容
+          # 两个目标，避免构建环境滚动后再次悄悄引入高版本符号。
+          if [ -n "$MAX_GLIBC" ] && [ "$(printf '%s\n' "2.35" "$MAX_GLIBC" | sort -V | tail -n1)" != "2.35" ]; then
+            echo "::error::产物需要 GLIBC_${MAX_GLIBC}，超过 Ubuntu 22.04 的 2.35，无法在 22.04/24.04 运行"
+            exit 1
+          fi
 
       - name: Prepare artifacts
         run: |
