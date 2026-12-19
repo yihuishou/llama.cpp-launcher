@@ -6,7 +6,7 @@
 //! - Windows 使用 Win32 API（`GetSystemTimes` + `GlobalMemoryStatusEx`）零进程开销采集 CPU/RAM；
 //!   GPU/VRAM 同时接入两条数据源并在快照中合并：NVIDIA 走 `nvidia-smi`（`CREATE_NO_WINDOW`，失败跳过），
 //!   AMD 走 ADLX（`adlx-lite`，加载驱动自带的 `amdadlx64.dll`，初始化失败则跳过）；均不可用时优雅回退为 `None`。
-//! - Linux 读取 `/proc/stat`、`/proc/meminfo` 与 `/sys/class/drm/card*/device/`。
+//! - Linux 读取 `/proc/stat`、`/proc/meminfo` 与 `/sys/class/drm/card*`（仅整卡节点）：DRM sysfs 各卡 + `nvidia-smi` 同样按多源合并（核心取最大、显存累加），与 Windows 口径一致。
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -137,7 +137,6 @@ pub(crate) fn parse_nvidia_smi_csv(stdout: &str) -> Option<(f32, f32, u64, u64)>
 
 /// 合并多个监控源（NVIDIA / AMD，多卡）的采样：核心利用率取最大值，显存已用/总量累加后再算整体占比。
 /// 入参/返回值均为 `(gpu_percent, vram_used_mib, vram_total_mib)`。
-#[cfg(any(target_os = "windows", test))]
 pub(crate) fn merge_gpu_stats(
     samples: &[(Option<f32>, u64, u64)],
 ) -> (Option<f32>, Option<f32>, Option<u64>, Option<u64>) {
@@ -253,21 +252,8 @@ impl PlatformCollector {
         // 收集所有 GPU 数据源：NVIDIA（nvidia-smi）+ AMD（ADLX），统一合并进快照
         let mut gpu_samples: Vec<(Option<f32>, u64, u64)> = Vec::with_capacity(2);
         if let Some(ref smi) = self.nvidia_smi_path {
-            use std::os::windows::process::CommandExt;
-            if let Ok(out) = std::process::Command::new(smi)
-                .args([
-                    "--query-gpu=utilization.gpu,memory.used,memory.total",
-                    "--format=csv,noheader,nounits",
-                ])
-                .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
-                .output()
-            {
-                if out.status.success() {
-                    let s = String::from_utf8_lossy(&out.stdout);
-                    if let Some((gpu, _vram_pct, used_mib, total_mib)) = parse_nvidia_smi_csv(&s) {
-                        gpu_samples.push((Some(gpu), used_mib, total_mib));
-                    }
-                }
+            if let Some((gpu, used_mib, total_mib)) = sample_nvidia_smi(smi) {
+                gpu_samples.push((Some(gpu), used_mib, total_mib));
             }
         }
         if let Some(ref mut amd) = self.amd {
@@ -384,6 +370,27 @@ mod amd_adlx {
     }
 }
 
+/// 采一次 `nvidia-smi`：返回 `(最高核心利用率 %, 已用显存 MiB 合计, 总显存 MiB 合计)`，失败返回 `None`。
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+fn sample_nvidia_smi(smi: &std::path::Path) -> Option<(f32, u64, u64)> {
+    let mut cmd = std::process::Command::new(smi);
+    cmd.args([
+        "--query-gpu=utilization.gpu,memory.used,memory.total",
+        "--format=csv,noheader,nounits",
+    ]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd.output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let s = String::from_utf8_lossy(&out.stdout);
+    parse_nvidia_smi_csv(&s).map(|(gpu, _vram_pct, used_mib, total_mib)| (gpu, used_mib, total_mib))
+}
+
 #[cfg(target_os = "windows")]
 fn find_nvidia_smi() -> Option<std::path::PathBuf> {
     let candidates = [
@@ -456,8 +463,80 @@ fn read_win_memory() -> Option<(f32, f32, f32)> {
 }
 
 #[cfg(target_os = "linux")]
+fn find_nvidia_smi() -> Option<std::path::PathBuf> {
+    let candidates = [
+        "/usr/bin/nvidia-smi",
+        "/usr/local/bin/nvidia-smi",
+        "/usr/local/nvidia/bin/nvidia-smi",
+        "/usr/lib/wsl/lib/nvidia-smi",
+    ];
+    for c in candidates {
+        let p = std::path::PathBuf::from(c);
+        if p.exists() {
+            return Some(p);
+        }
+    }
+    // 兜底依赖 PATH（如 NixOS / 自定义安装路径）
+    if let Ok(status) = std::process::Command::new("nvidia-smi")
+        .arg("--version")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+    {
+        if status.success() {
+            return Some(std::path::PathBuf::from("nvidia-smi"));
+        }
+    }
+    None
+}
+
+/// 判断 `/sys/class/drm` 条目是否为整卡节点（`card0`、`card1`…），
+/// 过滤掉连接器节点（`card0-DP-1`）、`renderD128`、`version` 等，避免重复累加同一张卡。
+#[cfg(any(target_os = "linux", test))]
+pub(crate) fn is_drm_card_entry(name: &str) -> bool {
+    name.strip_prefix("card")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// 采样本机所有 Linux DRM 显卡（如 amdgpu 暴露的 sysfs 计数）：返回 `(core%, used_mib, total_mib)` 样本列表。
+#[cfg(target_os = "linux")]
+fn sample_linux_drm_gpus() -> Vec<(Option<f32>, u64, u64)> {
+    fn read_u64(p: std::path::PathBuf) -> Option<u64> {
+        std::fs::read_to_string(p).ok()?.trim().parse::<u64>().ok()
+    }
+    let mut samples = Vec::new();
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return samples;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name();
+        if !is_drm_card_entry(&name.to_string_lossy()) {
+            continue;
+        }
+        let dev = e.path().join("device");
+        let busy = std::fs::read_to_string(dev.join("gpu_busy_percent"))
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite())
+            .map(|v| v.clamp(0.0, 100.0));
+        let used = read_u64(dev.join("mem_info_vram_used"));
+        let total = read_u64(dev.join("mem_info_vram_total")).filter(|&t| t > 0);
+        match (busy, used, total) {
+            (Some(b), Some(u), Some(t)) => {
+                samples.push((Some(b), u / (1024 * 1024), t / (1024 * 1024)))
+            }
+            (Some(b), _, _) => samples.push((Some(b), 0, 0)),
+            (None, Some(u), Some(t)) => samples.push((None, u / (1024 * 1024), t / (1024 * 1024))),
+            _ => {}
+        }
+    }
+    samples
+}
+
+#[cfg(target_os = "linux")]
 struct PlatformCollector {
     prev_cpu: Option<(u64, u64)>,
+    nvidia_smi_path: Option<std::path::PathBuf>,
 }
 
 #[cfg(target_os = "linux")]
@@ -466,7 +545,10 @@ impl PlatformCollector {
         let prev_cpu = std::fs::read_to_string("/proc/stat")
             .ok()
             .and_then(|s| parse_proc_stat_totals(&s));
-        Self { prev_cpu }
+        Self {
+            prev_cpu,
+            nvidia_smi_path: find_nvidia_smi(),
+        }
     }
 
     fn sample(&mut self) -> TelemetrySnapshot {
@@ -492,32 +574,20 @@ impl PlatformCollector {
                 snap.ram_total_gb = total_gb;
             }
         }
-        if let Ok(entries) = std::fs::read_dir("/sys/class/drm") {
-            for e in entries.flatten() {
-                let dev = e.path().join("device");
-                let busy = std::fs::read_to_string(dev.join("gpu_busy_percent"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<f32>().ok());
-                let used = std::fs::read_to_string(dev.join("mem_info_vram_used"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u64>().ok());
-                let total = std::fs::read_to_string(dev.join("mem_info_vram_total"))
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u64>().ok());
-                if busy.is_some() || (used.is_some() && total.is_some()) {
-                    snap.gpu_percent = busy.map(|v| v.clamp(0.0, 100.0));
-                    if let (Some(u), Some(t)) = (used, total) {
-                        if t > 0 {
-                            snap.vram_used_mib = Some(u / (1024 * 1024));
-                            snap.vram_total_mib = Some(t / (1024 * 1024));
-                            snap.vram_percent =
-                                Some(((u as f64 / t as f64) * 100.0).clamp(0.0, 100.0) as f32);
-                        }
-                    }
-                    break;
-                }
+
+        // 与 Windows 同口径：枚举所有显卡数据源（DRM sysfs 各卡 + NVIDIA 的 nvidia-smi），统一合并
+        let mut gpu_samples = sample_linux_drm_gpus();
+        if let Some(ref smi) = self.nvidia_smi_path {
+            if let Some((gpu, used_mib, total_mib)) = sample_nvidia_smi(smi) {
+                gpu_samples.push((Some(gpu), used_mib, total_mib));
             }
         }
+        let (gpu_pct, vram_pct, vram_used, vram_total) = merge_gpu_stats(&gpu_samples);
+        snap.gpu_percent = gpu_pct;
+        snap.vram_percent = vram_pct;
+        snap.vram_used_mib = vram_used;
+        snap.vram_total_mib = vram_total;
+
         snap
     }
 }
@@ -574,6 +644,16 @@ mod tests {
         assert_eq!(gpu, None);
         assert_eq!(vram_pct, Some(50.0));
         assert_eq!((used, total), (Some(500), Some(1000)));
+    }
+
+    #[test]
+    fn drm_card_entry_filters_connectors() {
+        assert!(is_drm_card_entry("card0"));
+        assert!(is_drm_card_entry("card12"));
+        assert!(!is_drm_card_entry("card0-DP-1"));
+        assert!(!is_drm_card_entry("renderD128"));
+        assert!(!is_drm_card_entry("card"));
+        assert!(!is_drm_card_entry("version"));
     }
 
     #[test]
