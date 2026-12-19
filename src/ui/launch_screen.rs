@@ -581,19 +581,28 @@ fn draw_idle_controls(
 
     // 浮动预设下拉菜单（支持分组展示常用/临时预设 + 点击外部或 Esc 自动关闭）
     if shell.launch_preset_dropdown_open {
-        let has_common = settings.presets.iter().any(|p| !p.imported);
-        let has_temp = settings.presets.iter().any(|p| p.imported);
-        let extra_rows = (has_common as usize) + (has_temp as usize);
-        let item_count = (settings.presets.len() + extra_rows).clamp(1, 8);
-        let menu_h = (item_count as f32) * 36.0 + 16.0;
-        let menu_rect = Rect::from_min_size(
-            Pos2::new(pill_rect.left(), pill_rect.bottom() + 6.0),
-            Vec2::new(pill_rect.width(), menu_h),
-        );
+        let has_both_groups = settings.presets.iter().any(|p| !p.imported)
+            && settings.presets.iter().any(|p| p.imported);
+        let menu_pos = Pos2::new(pill_rect.left(), pill_rect.bottom() + 6.0);
+        let avail_h = (ctx.content_rect().bottom() - menu_pos.y - 8.0).max(120.0);
         let area_out = egui::Area::new(Id::new("launch_preset_menu_popup"))
             .order(egui::Order::Foreground)
-            .fixed_pos(menu_rect.min)
+            .fixed_pos(menu_pos)
             .show(&ctx, |ui| {
+                // Area 会记住上次尺寸，每帧重设可用上限，避免预设数量变化后弹窗高度被锁死。
+                let gap = ui.spacing().item_spacing.y;
+                // 最多完整显示 10 项：标题 22 + 10 行 34 + 10 处行间距；
+                // 两组都存在时再加分组间距/分隔线(6)/第二个标题及其间距。
+                let list_max_h = 22.0
+                    + 34.0 * 10.0
+                    + gap * 10.0
+                    + if has_both_groups {
+                        4.0 + 6.0 + 2.0 + 22.0 + gap * 2.0
+                    } else {
+                        0.0
+                    };
+                ui.set_max_width(pill_rect.width() + 4.0);
+                ui.set_max_height(avail_h);
                 egui::Frame::NONE
                     .fill(if pal.dark {
                         Color32::from_rgb(0x28, 0x20, 0x24)
@@ -611,7 +620,7 @@ fn draw_idle_controls(
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(egui::Margin::same(6))
                     .show(ui, |ui| {
-                        ui.set_width(menu_rect.width() - 12.0);
+                        ui.set_width(pill_rect.width() - 12.0);
                         if settings.presets.is_empty() {
                             ui.add_space(6.0);
                             ui.label(
@@ -638,9 +647,9 @@ fn draw_idle_controls(
                                 .collect();
                             egui::ScrollArea::vertical()
                                 .id_salt("launch_preset_scroll")
-                                .max_height(280.0)
+                                .max_height(list_max_h)
                                 .show(ui, |ui| {
-                                    let row_w = menu_rect.width() - 16.0;
+                                    let row_w = pill_rect.width() - 16.0;
                                     let groups: [(&str, &[usize]); 2] = [
                                         (
                                             i18n::t(i18n::Key::V3PresetCommonTab, lang),

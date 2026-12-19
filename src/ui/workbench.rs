@@ -1694,11 +1694,28 @@ fn draw_sidebar_preset_popup(
     }
     let menu_w = (max_text_w + 36.0).clamp(192.0, 320.0);
     let active_idx = wc.shell.active_preset_index(wc.settings);
+    let has_both_groups = !common_indices.is_empty() && !temp_indices.is_empty();
+    let avail_h = (full.bottom() - pos.y - 8.0).max(120.0);
 
     let area_out = egui::Area::new(Id::new("sb_preset_menu"))
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(&ctx, |ui| {
+            // Area 会记住上一次打开时的尺寸；每帧按当前内容和窗口空间重设可用上限，
+            // 否则预设增删后弹窗高度/宽度会被旧尺寸锁死（内容只能滚动）。
+            let gap = ui.spacing().item_spacing.y;
+            // 最多完整显示 10 项：标题 20 + 10 行 28 + 10 处行间距；
+            // 两组都存在时再加分组间距/分隔线(6)/第二个标题及其间距。
+            let list_max_h = 20.0
+                + 28.0 * 10.0
+                + gap * 10.0
+                + if has_both_groups {
+                    4.0 + 6.0 + 2.0 + 20.0 + gap * 2.0
+                } else {
+                    0.0
+                };
+            ui.set_max_width(menu_w + 16.0);
+            ui.set_max_height(avail_h);
             egui::Frame::NONE
                 .fill(pal.bg_card)
                 .stroke(Stroke::new(1.0, pal.accent))
@@ -1714,7 +1731,7 @@ fn draw_sidebar_preset_popup(
                     ui.set_width(menu_w);
                     ScrollArea::vertical()
                         .id_salt("sb_preset_menu_scroll")
-                        .max_height(320.0)
+                        .max_height(list_max_h)
                         .show(ui, |ui| {
                             let groups: [(&str, &[usize]); 2] = [
                                 (i18n::t(Key::V3PresetCommonTab, wc.lang), &common_indices),
